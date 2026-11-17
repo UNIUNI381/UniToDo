@@ -580,11 +580,7 @@ async function refreshVisibleTimeTracker() {
 
 /** カレンダーウィジェットへ空き時間、予定、同期状態を描画する。 */
 function renderCalendarWidget(result) {
-  // 表示前のスクロール位置を保持して再読込後も同じ時間帯を見せる。
-  const previousScrollContainer = document.querySelector(".calendar-timeline-scroll");
-  if (previousScrollContainer && !applicationState.calendarTimelineScrollShouldReset) {
-    applicationState.calendarTimelineScrollPosition = previousScrollContainer.scrollLeft;
-  }
+  // 要約、同期状態、タイムライン、埋め込みを更新する。
   renderCalendarSummary(result.currentSlot);
   renderCalendarSyncState(result);
   renderCalendarTimeline(result.calendarWidget);
@@ -665,8 +661,13 @@ async function executeCalendarWidgetCommand(event) {
 
 /** 今日または7日分の横時間軸をカレンダー予定から描画する。 */
 function renderCalendarTimeline(calendarWidget) {
-  // APIが古い場合も画面全体を壊さず空表示へ戻す。
+  // 表示中の横位置を保存し、非表示中は最後に保存した位置を維持する。
   const timelineContainer = document.getElementById("calendar-timeline");
+  const previousScrollContainer = timelineContainer.querySelector(".calendar-timeline-scroll");
+  if (previousScrollContainer?.clientWidth && !applicationState.calendarTimelineScrollShouldReset) {
+    applicationState.calendarTimelineScrollPosition = previousScrollContainer.scrollLeft;
+  }
+  // APIが古い場合も画面全体を壊さず空表示へ戻す。
   if (!calendarWidget || !calendarWidget.rangeStart) {
     timelineContainer.className = "calendar-timeline-loading";
     timelineContainer.textContent = "カレンダー表示データを取得できません。";
@@ -718,25 +719,22 @@ function renderCalendarTimeline(calendarWidget) {
       if (timeEntry) openTimeEntryDialog(timeEntry.identifier, timeEntry);
     });
   }
-  scrollContainer.addEventListener("scroll", function rememberCalendarScroll() {
-    // 表示切替や自動更新をまたいで同じ時間帯を維持する。
-    applicationState.calendarTimelineScrollPosition = scrollContainer.scrollLeft;
-  }, { passive: true });
-  const resetsScrollPosition = applicationState.calendarTimelineScrollShouldReset;
-  const initialScrollPosition = resetsScrollPosition || applicationState.calendarTimelineScrollPosition === null
+  updateCalendarCurrentTimeMarker();
+  if (scrollContainer.clientWidth === 0) return;
+
+  // 初回やタブから戻ったときは、現在時刻を1時間64pxで換算して左に128pxの余白を取る。
+  const initialScrollPosition = applicationState.calendarTimelineScrollShouldReset || applicationState.calendarTimelineScrollPosition === null
     ? Math.max(0, calculateCurrentMinuteOfDay() * 64 / 60 - 128)
     : applicationState.calendarTimelineScrollPosition;
-  applicationState.calendarTimelineScrollShouldReset = false;
+
+  // 次の描画が新しい要素の左端を読み取る前に横位置を復元する。
   scrollContainer.dataset.initializingScroll = "true";
-  window.requestAnimationFrame(function positionCalendarTimeline() {
-    // レイアウト確定後に横スクロールと現在時刻線を合わせる。
-    scrollContainer.scrollLeft = initialScrollPosition;
-    applicationState.calendarTimelineScrollPosition = scrollContainer.scrollLeft;
-    updateCalendarCurrentTimeMarker();
-    window.requestAnimationFrame(function finishCalendarScrollInitialization() {
-      // 初期移動では操作中スクロールバーを表示しない。
-      delete scrollContainer.dataset.initializingScroll;
-    });
+  scrollContainer.scrollLeft = initialScrollPosition;
+  applicationState.calendarTimelineScrollPosition = scrollContainer.scrollLeft;
+  applicationState.calendarTimelineScrollShouldReset = false;
+  window.requestAnimationFrame(function finishCalendarScrollInitialization() {
+    // 初期移動では操作中スクロールバーを表示しない。
+    delete scrollContainer.dataset.initializingScroll;
   });
 }
 
