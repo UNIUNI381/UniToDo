@@ -1669,9 +1669,16 @@ function renderTaskTable() {
     return;
   }
   tableBody.innerHTML = filteredTasks.map(function renderTaskRow(task) {
+    // 実行中の行には中断と完了を表示し、共通の状態操作へつなぐ。
     const project = findProject(task.projectIdentifier);
     const projectColor = getProjectColor(task.projectIdentifier);
     const deadline = task.deadlineAt ? formatTaskDeadline(task.deadlineAt) : null;
+    const taskIdentifier = escapeAttribute(task.identifier);
+    const actionButtons = task.status === "実行中"
+      ? `<button class="text-button" data-action="interrupt" data-task="${taskIdentifier}">中断</button>
+         <button class="text-button" data-action="complete" data-task="${taskIdentifier}">完了</button>`
+      : `<button class="text-button edit-task-button" data-task="${taskIdentifier}">編集</button>
+         <button class="text-button" data-action="start" data-task="${taskIdentifier}" ${task.status !== "実行可能" ? "disabled" : ""}>実行</button>`;
     return `<tr style="--project-color:${projectColor}">
       <td class="task-project-column task-project-accent">${project ? escapeHtml(project.canonicalName) : "—"}</td>
       <td class="task-title-cell"><strong>${escapeHtml(task.title)}</strong><small>${escapeHtml(task.identifier)}${task.validationResult ? ` · ${escapeHtml(task.validationResult)}` : ""}</small></td>
@@ -1680,18 +1687,16 @@ function renderTaskTable() {
       <td class="task-remaining-column">${task.remainingMinutes}分</td>
       <td class="task-importance-column">${task.importance}</td>
       <td class="task-score-column">${formatTaskPriorityScore(task)}</td>
-      <td><div class="task-actions"><button class="text-button edit-task-button" data-task="${escapeAttribute(task.identifier)}">編集</button><button class="text-button start-task-button" data-task="${escapeAttribute(task.identifier)}" ${task.status !== "実行可能" ? "disabled" : ""}>実行</button></div></td>
+      <td><div class="task-actions">${actionButtons}</div></td>
     </tr>`;
   }).join("");
   for (const editButton of tableBody.querySelectorAll(".edit-task-button")) {
-    editButton.addEventListener("click", function handleEditClick() { openTaskDialog(editButton.dataset.task); });
-  }
-  for (const startButton of tableBody.querySelectorAll(".start-task-button")) {
-    startButton.addEventListener("click", async function handleStartClick() {
-      // 一覧の選択タスクを共通の切替確認経由で開始する。
-      await executeTaskAction(startButton.dataset.task, "start");
+    editButton.addEventListener("click", function handleEditClick() {
+      // 選択した行のタスクを編集する。
+      openTaskDialog(editButton.dataset.task);
     });
   }
+  bindTaskActionButtons(tableBody);
 }
 
 /** タスク画面へ現在の絞り込みに対応する依存関係図を表示する。 */
