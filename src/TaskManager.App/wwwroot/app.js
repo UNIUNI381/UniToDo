@@ -1831,7 +1831,7 @@ function openTaskHoldDialog(identifiers, releasesHolds, outsideIdentifiers = [])
   });
   if (targets.length === 0) return;
   applicationState.taskHoldOperation = { identifiers, releasesHolds };
-  const actionLabel = releasesHolds ? "保留解除" : "まとめて保留";
+  const actionLabel = releasesHolds ? "保留解除" : "保留";
   document.getElementById("task-hold-title").textContent = actionLabel;
   document.getElementById("task-hold-description").textContent = releasesHolds
     ? "保留時に選んだタスクを解除します。"
@@ -2454,7 +2454,7 @@ function createDependencyGraphPresentation(primaryTasks, availableTasks, exclude
   };
 }
 
-/** 系列見出しに保留・保留解除と折りたたみの操作を並べる。 */
+/** 系列見出しに現在の保留状態に応じた操作と折りたたみを並べる。 */
 function createDependencyComponentControls(component, successorsByTask, scrollIdentifier, collapsesComponent) {
   // 系列に表示された実タスクを候補とし、別の後続タスクも待つ共有前提を初期選択から外す。
   const componentIdentifiers = new Set(component.nodes.map(node => node.identifier));
@@ -2465,10 +2465,13 @@ function createDependencyComponentControls(component, successorsByTask, scrollId
     // 表示外の後続が使う前提は確認画面で明示的に選ぶ。
     return node.isOutsideScope || successorsByTask.get(node.identifier)?.some(identifier => !componentIdentifiers.has(identifier));
   }).map(node => node.identifier);
+  // 一部だけ保留されている系列も、解除操作を優先する。
+  const holdButton = holdIdentifiers.length > 0
+    ? `<button type="button" class="secondary-button" data-task-hold-release="${escapeAttribute(holdIdentifiers.join(","))}">保留解除</button>`
+    : `<button type="button" class="secondary-button" data-dependency-hold="${escapeAttribute(JSON.stringify(taskIdentifiers))}" data-outside-identifiers="${escapeAttribute(JSON.stringify(outsideIdentifiers))}" ${taskIdentifiers.length === 0 ? "disabled" : ""}>保留</button>`;
   const toggleLabel = collapsesComponent ? "系列を展開" : "系列を折りたたむ";
   return `<div class="dependency-component-actions">
-    <button type="button" class="secondary-button" data-dependency-hold="${escapeAttribute(JSON.stringify(taskIdentifiers))}" data-outside-identifiers="${escapeAttribute(JSON.stringify(outsideIdentifiers))}" ${taskIdentifiers.length === 0 ? "disabled" : ""}>まとめて保留</button>
-    <button type="button" class="secondary-button" data-task-hold-release="${escapeAttribute(holdIdentifiers.join(","))}" ${holdIdentifiers.length === 0 ? "disabled" : ""}>保留解除</button>
+    ${holdButton}
     <button type="button" class="secondary-button dependency-component-toggle" data-toggle-dependency-component aria-controls="${scrollIdentifier}" aria-label="${toggleLabel}" title="${toggleLabel}" aria-expanded="${!collapsesComponent}">${collapsesComponent ? "+" : "−"}</button>
   </div>`;
 }

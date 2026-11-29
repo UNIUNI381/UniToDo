@@ -8,6 +8,7 @@ const source = filesystem.readFileSync(require.resolve("../src/TaskManager.App/w
 const rendering = source.slice(source.indexOf("function renderTaskDependencyGraph("), source.indexOf("/** タスクツリー内の編集ボタン"));
 const controls = source.slice(source.indexOf("function initializeTaskDependencyControls("), source.indexOf("/** 下書きタスクをバッチ単位で表示する。"));
 const scrolling = source.slice(source.indexOf("function initializeDependencyGraphScrolling("), source.indexOf("/** 横スクロール領域を背景ドラッグ"));
+const componentControls = source.slice(source.indexOf("function createDependencyComponentControls("), source.indexOf("/** 依存関係パネルの共通見出し"));
 
 function createScenario() {
   // DOMの再生成、非表示状態、アニメーションフレームを再現する。
@@ -156,4 +157,23 @@ test("個別の折りたたみは次回描画と全体の開閉をまたいで�
   assert.equal(scenario.toggle(0, false), "true");
   scenario.flush();
   assert.deepEqual(scenario.positions(), [320, 240]);
+});
+
+test("系列の保留ボタンは保留中のタスクの有無で排他的に切り替わる", () => {
+  // 一部だけ保留された系列も解除を優先し、開閉操作は同じ行に表示する。
+  const context = virtualMachine.createContext({
+    escapeAttribute(value) { /* 検証用の識別子をHTML属性へ渡す。 */ return value.replaceAll('"', "&quot;"); }
+  });
+  virtualMachine.runInContext(componentControls, context);
+  const pendingTask = { identifier: "pending", status: "実行可能" };
+  const heldTask = { identifier: "held", status: "実行可能", holdIdentifier: "hold-group" };
+  const unheldMarkup = context.createDependencyComponentControls({ nodes: [pendingTask] }, new Map(), "scroll", false);
+  const heldMarkup = context.createDependencyComponentControls({ nodes: [pendingTask, heldTask] }, new Map(), "scroll", false);
+  const finishedMarkup = context.createDependencyComponentControls({ nodes: [{ ...pendingTask, status: "完了" }] }, new Map(), "scroll", false);
+  assert.match(unheldMarkup, /data-dependency-hold[^>]*>保留<\/button>/);
+  assert.doesNotMatch(unheldMarkup, /data-task-hold-release/);
+  assert.match(heldMarkup, /data-task-hold-release="hold-group">保留解除<\/button>/);
+  assert.doesNotMatch(heldMarkup, /data-dependency-hold/);
+  assert.match(heldMarkup, /保留解除<\/button>\s*<button[^>]*data-toggle-dependency-component/);
+  assert.match(finishedMarkup, /data-dependency-hold[^>]*disabled>保留<\/button>/);
 });
