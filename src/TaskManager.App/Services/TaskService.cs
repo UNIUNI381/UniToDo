@@ -177,6 +177,45 @@ public sealed class TaskService(
         }
     }
 
+    /// <summary>選択したタスクをまとめて保留し、解除時は元の保留グループを使う。</summary>
+    public async Task<int> ChangeTaskHoldsAsync(
+        IReadOnlyList<string> identifiers,
+        bool releasesHolds,
+        string source,
+        CancellationToken cancellationToken = default)
+    {
+        // 開始・編集と同じロックで最新の対象を検証し、一部だけ変更されるのを防ぐ。
+        if (identifiers.Count == 0 || identifiers.Any(string.IsNullOrWhiteSpace))
+        {
+            throw new InvalidOperationException("保留または解除の対象を選択してください。");
+        }
+        HashSet<string> selectedIdentifiers = identifiers.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        await operationLock.WaitAsync(cancellationToken);
+        try
+        {
+            List<ManagedTask> tasks = await repository.GetTasksAsync(cancellationToken);
+            List<ManagedTask> targets = releasesHolds
+                ? tasks.Where(task => task.HoldIdentifier is not null && selectedIdentifiers.Contains(task.HoldIdentifier)).ToList()
+                : tasks.Where(task => selectedIdentifiers.Contains(task.Identifier)).ToList();
+            if (!releasesHolds && (targets.Count != selectedIdentifiers.Count || targets.Any(task =>
+                task.HoldIdentifier is not null || task.Status is TaskConstants.CompletedStatus or TaskConstants.CancelledStatus)))
+            {
+                throw new InvalidOperationException("対象のタスクが変更されています。最新の一覧で対象を選び直してください。");
+            }
+            if (targets.Count > 0)
+            {
+                string? holdIdentifier = releasesHolds ? null : Guid.NewGuid().ToString("N");
+                await repository.SaveTaskHoldsAsync(targets, holdIdentifier, clock.GetLocalNow(), source, cancellationToken);
+                await recommendations.RefreshAsync(cancellationToken);
+            }
+            return targets.Count;
+        }
+        finally
+        {
+            operationLock.Release();
+        }
+    }
+
     /// <summary>起動時に実行中タスクと作業タイマーの不整合を修復する。</summary>
     public async Task<TimeEntryRecord?> ReconcileTimeTrackingAsync(
         CancellationToken cancellationToken = default)
@@ -920,6 +959,10 @@ public sealed class TaskService(
         }
         if (actionName == "start")
         {
+            if (targetTask.HoldIdentifier is not null)
+            {
+                throw new InvalidOperationException("このタスクは保留中です。保留を解除してから開始してください。");
+            }
             HashSet<string> completedIdentifiers = tasks
                 .Where(task => task.Status == TaskConstants.CompletedStatus)
                 .Select(task => task.Identifier)

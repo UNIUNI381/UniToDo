@@ -35,6 +35,7 @@ public static class ApiEndpoints
         api.MapPut("/tasks/{identifier}", UpdateTaskAsync);
         api.MapDelete("/tasks/{identifier}", DeleteTaskAsync);
         api.MapPost("/tasks/{identifier}/actions/{actionName}", ExecuteActionAsync);
+        api.MapPost("/tasks/holds/{operation}", ChangeTaskHoldsAsync);
         api.MapGet("/time-entries", GetTimeEntriesAsync);
         api.MapGet("/time-entries/active", GetActiveTimeEntryAsync);
         api.MapPost("/time-entries/start", StartTimeEntryAsync);
@@ -359,6 +360,31 @@ public static class ApiEndpoints
             GetSource(request),
             cancellationToken);
         return Results.Ok(result);
+    }
+
+    /// <summary>確定したタスクIDを保留し、保留識別子を指定して解除する。</summary>
+    private static async Task<IResult> ChangeTaskHoldsAsync(
+        string operation,
+        TaskHoldRequest holdRequest,
+        HttpRequest request,
+        TaskService taskService,
+        CancellationToken cancellationToken)
+    {
+        // 一覧の再取得が必要な競合や不正な選択を画面へ返す。
+        if (operation is not ("hold" or "release"))
+        {
+            return Results.NotFound();
+        }
+        try
+        {
+            int taskCount = await taskService.ChangeTaskHoldsAsync(
+                holdRequest.Identifiers ?? [], operation == "release", GetSource(request), cancellationToken);
+            return Results.Ok(new { taskCount });
+        }
+        catch (InvalidOperationException exception)
+        {
+            return Results.BadRequest(new { error = exception.Message });
+        }
     }
 
     /// <summary>指定条件に一致する作業ログ一覧を返す。</summary>
@@ -909,4 +935,11 @@ public sealed class TaskActionRequest
 {
     // 延期時に利用する分数を保持する。
     public int? PostponeMinutes { get; set; }
+}
+
+/// <summary>保留または解除の対象を表す。</summary>
+public sealed class TaskHoldRequest
+{
+    // 保留するタスクIDまたは解除する保留識別子を保持する。
+    public List<string>? Identifiers { get; set; }
 }

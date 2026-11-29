@@ -203,7 +203,8 @@ public sealed class RecommendationService(
         // 現在の連続空き時間と確認期限を取得する。
         AvailableSlot currentSlot = availabilityService.CalculateCurrentAvailableSlot(currentTime, settings, calendarEvents);
         ManagedTask? followUpTask = tasks.FirstOrDefault(task =>
-            task.Status == TaskConstants.InProgressStatus && task.FollowUpAt.HasValue && task.FollowUpAt <= currentTime);
+            task.HoldIdentifier is null && task.Status == TaskConstants.InProgressStatus
+            && task.FollowUpAt.HasValue && task.FollowUpAt <= currentTime);
 
         // タスク一覧用の優先度は活動時間外でも算出できるよう、最低限の仮想作業枠を確保する。
         int priorityEvaluationMinutes = currentSlot.AvailableMinutes >= settings.MinimumWorkMinutes
@@ -292,7 +293,7 @@ public sealed class RecommendationService(
         // 下書き、要確認、待機、完了、中止、検証エラーを作業量から除外する。
         return tasks
             .Where(task => task.Status is TaskConstants.ReadyStatus or TaskConstants.InProgressStatus)
-            .Where(task => string.IsNullOrWhiteSpace(task.ValidationResult))
+            .Where(task => task.HoldIdentifier is null && string.IsNullOrWhiteSpace(task.ValidationResult))
             .ToList();
     }
 
@@ -618,6 +619,7 @@ public sealed class RecommendationService(
     {
         // 状態、開始日時、検証、依存を確認する。必要環境は将来の判定機能まで保存だけ継続する。
         if (task.Status is not (TaskConstants.ReadyStatus or TaskConstants.InProgressStatus)
+            || task.HoldIdentifier is not null
             || !string.IsNullOrWhiteSpace(task.ValidationResult)
             || task.EarliestStartAt > currentTime)
         {
@@ -645,9 +647,10 @@ public sealed class RecommendationService(
     /// <summary>直接後続タスク数を依存先ごとに集計する。</summary>
     private static Dictionary<string, int> BuildDependentCounts(IReadOnlyList<ManagedTask> tasks)
     {
-        // 完了または中止済みの後続タスクを集計対象から除外する。
+        // 保留・完了・中止済みの後続タスクを集計対象から除外する。
         Dictionary<string, int> dependentCounts = new(StringComparer.OrdinalIgnoreCase);
-        foreach (ManagedTask task in tasks.Where(task => task.Status is not (TaskConstants.CompletedStatus or TaskConstants.CancelledStatus)))
+        foreach (ManagedTask task in tasks.Where(task => task.HoldIdentifier is null
+            && task.Status is not (TaskConstants.CompletedStatus or TaskConstants.CancelledStatus)))
         {
             foreach (string dependencyIdentifier in task.DependencyIdentifiers)
             {

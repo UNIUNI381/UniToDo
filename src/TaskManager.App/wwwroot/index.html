@@ -319,6 +319,18 @@
     </form>
   </dialog>
 
+  <dialog id="task-hold-dialog" aria-labelledby="task-hold-title">
+    <form id="task-hold-form" method="dialog">
+      <div class="dialog-header"><h2 id="task-hold-title"></h2></div>
+      <p id="task-hold-description"></p>
+      <ul id="task-hold-targets" class="task-hold-targets"></ul>
+      <div class="dialog-actions">
+        <button type="submit" value="cancel" class="secondary-button" autofocus>キャンセル</button>
+        <button type="submit" value="apply" id="apply-task-hold" class="primary-button"></button>
+      </div>
+    </form>
+  </dialog>
+
   <dialog id="project-dialog">
     <form id="project-form" method="dialog">
       <div class="dialog-header"><h2 id="project-dialog-title">プロジェクトを追加</h2><button type="button" id="close-project-dialog" class="icon-button">×</button></div>

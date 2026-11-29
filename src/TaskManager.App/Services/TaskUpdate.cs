@@ -14,6 +14,7 @@ public static class TaskUpdate
         NumberHandling = JsonNumberHandling.AllowNamedFloatingPointLiterals
     };
     private static readonly Dictionary<string, PropertyInfo> Properties = typeof(ManagedTask).GetProperties()
+        .Where(property => property.SetMethod?.IsPublic == true)
         .ToDictionary(property => JsonNamingPolicy.CamelCase.ConvertName(property.Name), StringComparer.OrdinalIgnoreCase);
 
     /// <summary>現在値の複製へ指定項目だけを反映し、不正入力は保存前に拒否する。</summary>

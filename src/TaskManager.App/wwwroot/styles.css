@@ -247,8 +247,14 @@ tbody tr:last-child td { border-bottom: 0; }
 #task-dependency-panel .dependency-components { gap: 8px; padding-top: 0; }
 #task-dependency-panel .dependency-component { position: relative; border: 0; border-radius: 0; }
 #task-dependency-panel .dependency-component + .dependency-component::before { content: ""; position: absolute; top: 0; left: 13px; right: 13px; border-top: 1px dashed #c4d4ca; }
-/* 系列見出しの下はキャンバスの余白だけとし、カードまでの間隔を半分にする。 */
-#task-dependency-panel .dependency-component-header { margin-bottom: 0; }
+/* 系列見出しの右端へ保留操作と開閉を並べる。 */
+#task-dependency-panel .dependency-component-header { width: 100%; max-width: none; margin-bottom: 0; }
+#task-dependency-panel .dependency-component-header strong { min-width: 0; }
+.dependency-component-actions { display: flex; flex: none; align-items: center; gap: 5px; margin-left: auto; }
+.dependency-component-actions .secondary-button { padding: 4px 7px; min-height: 28px; font-size: 11px; white-space: nowrap; }
+.dependency-component-actions .dependency-component-toggle { width: 28px; padding: 0; font-size: 16px; line-height: 1; }
+.task-hold-badge { border: 0; border-radius: 999px; background: var(--amber-soft); color: var(--amber); }
+button.task-hold-badge:hover { text-decoration: underline; }
 .dependency-component-header { position: relative; z-index: 3; display: flex; width: max-content; max-width: min(760px, calc(100vw - 120px)); align-items: center; gap: 9px; margin: 0 0 12px; padding: 7px 10px; border-radius: 9px; background: #e7f1eb; color: var(--green-dark); }
 .dependency-component-header strong { overflow: hidden; max-width: 560px; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .dependency-component-header small { color: var(--muted); font-size: 10px; white-space: nowrap; }
@@ -313,7 +319,11 @@ tbody tr:last-child td { border-bottom: 0; }
 .empty-state { padding: 34px; text-align: center; color: var(--muted); background: white; border: 1px dashed #cbd6cf; border-radius: 16px; }
 dialog { width: min(760px, calc(100vw - 30px)); max-height: 90vh; overflow: auto; border: 0; border-radius: 20px; padding: 0; box-shadow: 0 30px 80px rgba(0,0,0,.25); }
 dialog::backdrop { background: rgba(12,25,18,.52); backdrop-filter: blur(3px); }
-#task-form, #project-form, #project-context-form { padding: 24px; }
+#task-form, #task-hold-form, #project-form, #project-context-form { padding: 24px; }
+#task-hold-dialog { width: min(620px, calc(100vw - 30px)); }
+.task-hold-targets { max-height: min(46vh, 420px); overflow-y: auto; margin: 0; padding: 0 4px; list-style: none; }
+.task-hold-targets li { padding: 7px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.task-hold-targets small { color: var(--muted); }
 #project-dialog { width: min(900px, calc(100vw - 30px)); }
 #free-activity-form, #time-entry-form { padding: 24px; }
 #free-activity-dialog { overflow: visible; }
@@ -416,6 +426,7 @@ dialog::backdrop { background: rgba(12,25,18,.52); backdrop-filter: blur(3px); }
   .dependency-level { width: 210px; }
   .dependency-component-header { max-width: calc(100vw - 76px); }
   .dependency-component-header strong { max-width: 220px; }
+  #task-dependency-panel .dependency-component-header { gap: 5px; padding-inline: 6px; }
 }
 
 @media (max-width: 680px) {

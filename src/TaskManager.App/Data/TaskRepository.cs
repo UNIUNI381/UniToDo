@@ -132,6 +132,58 @@ public sealed class TaskRepository(DatabaseInitializer databaseInitializer)
         await transaction.CommitAsync(cancellationToken);
     }
 
+    /// <summary>保留対象とタイマーの終了を一括で保存する。</summary>
+    public async Task SaveTaskHoldsAsync(
+        IReadOnlyList<ManagedTask> tasks,
+        string? holdIdentifier,
+        DateTimeOffset currentTime,
+        string source,
+        CancellationToken cancellationToken)
+    {
+        // 通常の状態を保持し、実行中の対象だけを中断して同じ履歴に残す。
+        string eventType = holdIdentifier is null ? "保留解除" : "保留";
+        await using SqliteConnection connection = initializer.OpenConnection();
+        await using SqliteTransaction transaction = connection.BeginTransaction();
+        foreach (ManagedTask task in tasks)
+        {
+            bool interruptsTask = holdIdentifier is not null && task.Status == TaskConstants.InProgressStatus;
+            await using SqliteCommand command = connection.CreateCommand();
+            command.Transaction = transaction;
+            command.CommandText = interruptsTask
+                ? """
+                    UPDATE tasks SET hold_identifier = $holdIdentifier, updated_at = $updatedAt,
+                        status = $readyStatus, started_at = NULL, follow_up_at = NULL, follow_up_notified_at = NULL
+                    WHERE identifier = $identifier;
+                    """
+                : "UPDATE tasks SET hold_identifier = $holdIdentifier, updated_at = $updatedAt WHERE identifier = $identifier;";
+            command.Parameters.AddWithValue("$holdIdentifier", (object?)holdIdentifier ?? DBNull.Value);
+            command.Parameters.AddWithValue("$updatedAt", FormatDate(currentTime));
+            command.Parameters.AddWithValue("$identifier", task.Identifier);
+            if (interruptsTask)
+            {
+                command.Parameters.AddWithValue("$readyStatus", TaskConstants.ReadyStatus);
+            }
+            await command.ExecuteNonQueryAsync(cancellationToken);
+            if (interruptsTask)
+            {
+                await CloseActiveTimeEntryAsync(
+                    connection, transaction, task.Identifier, currentTime,
+                    TimeTrackingConstants.InterruptedStopReason, needsReview: false,
+                    reviewReason: string.Empty, source, cancellationToken);
+            }
+            await InsertHistoryAsync(connection, transaction, new HistoryRecord
+            {
+                OccurredAt = currentTime,
+                EventType = eventType,
+                TaskIdentifier = task.Identifier,
+                ProjectIdentifier = task.ProjectIdentifier ?? string.Empty,
+                Summary = task.Title,
+                Source = source
+            }, cancellationToken);
+        }
+        await transaction.CommitAsync(cancellationToken);
+    }
+
     /// <summary>関連付けのない指定タスクを履歴を残して完全削除する。</summary>
     public async Task DeleteTaskAsync(
         ManagedTask task,
@@ -507,6 +559,43 @@ public sealed class TaskRepository(DatabaseInitializer databaseInitializer)
         command.Parameters.AddWithValue("$notifiedAt", FormatDate(DateTimeOffset.Now));
         object? changedRows = await command.ExecuteScalarAsync(cancellationToken);
         return Convert.ToInt32(changedRows, CultureInfo.InvariantCulture) > 0;
+    }
+
+    /// <summary>通知対象がまだ実行中の場合に限り、通知時刻と履歴を記録する。</summary>
+    public async Task<bool> TryMarkFollowUpNotifiedAsync(
+        ManagedTask task,
+        DateTimeOffset currentTime,
+        CancellationToken cancellationToken)
+    {
+        // 通知候補の取得後に保留・中断・続行されても、古いタスク全体を書き戻さない。
+        await using SqliteConnection connection = initializer.OpenConnection();
+        await using SqliteTransaction transaction = connection.BeginTransaction();
+        await using SqliteCommand command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = """
+            UPDATE tasks SET follow_up_notified_at = $notifiedAt, updated_at = $notifiedAt
+            WHERE identifier = $identifier AND hold_identifier IS NULL
+                AND status = $runningStatus AND follow_up_at = $followUpAt;
+            """;
+        command.Parameters.AddWithValue("$identifier", task.Identifier);
+        command.Parameters.AddWithValue("$runningStatus", TaskConstants.InProgressStatus);
+        command.Parameters.AddWithValue("$followUpAt", ToDatabaseValue(task.FollowUpAt));
+        command.Parameters.AddWithValue("$notifiedAt", FormatDate(currentTime));
+        if (await command.ExecuteNonQueryAsync(cancellationToken) == 0)
+        {
+            return false;
+        }
+        await InsertHistoryAsync(connection, transaction, new HistoryRecord
+        {
+            OccurredAt = currentTime,
+            EventType = "完了確認通知",
+            TaskIdentifier = task.Identifier,
+            ProjectIdentifier = task.ProjectIdentifier ?? string.Empty,
+            Summary = task.Title,
+            Source = TaskConstants.SystemSource
+        }, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return true;
     }
 
     /// <summary>保存済み下書きバッチを新しい順で取得する。</summary>
@@ -1274,6 +1363,7 @@ public sealed class TaskRepository(DatabaseInitializer databaseInitializer)
             Details = reader.GetString(reader.GetOrdinal("details")),
             ParentIdentifier = ReadNullableString(reader, "parent_identifier"),
             Status = reader.GetString(reader.GetOrdinal("status")),
+            HoldIdentifier = ReadNullableString(reader, "hold_identifier"),
             DeadlineAt = ReadNullableDate(reader, "deadline_at"),
             DeadlineType = reader.GetString(reader.GetOrdinal("deadline_type")),
             DeadlineOrigin = reader.GetString(reader.GetOrdinal("deadline_origin")),

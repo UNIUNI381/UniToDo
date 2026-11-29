@@ -19,6 +19,11 @@ const applicationState = {
   dependencyGraphDrawingFrameIdentifier: null,
   // タスク画面へ移動した際に系列の未完了段へスクロールし直すかを保持する。
   dependencyGraphScrollShouldReset: true,
+  // 再描画後も折りたたむ系列の識別子を保持する。
+  collapsedDependencyComponents: new Set(),
+  // 保留ダイアログで確認中の操作と、保存中かどうかを保持する。
+  taskHoldOperation: null,
+  taskHoldPending: false,
   // 7日表示と埋め込みの展開状態を保持する。
   calendarRangeExpanded: false,
   calendarEmbedExpanded: false,
@@ -79,6 +84,9 @@ async function initializeApplication() {
   });
   initializeNavigationScrollbar();
   initializeTaskDialog();
+  const taskHoldForm = document.getElementById("task-hold-form");
+  taskHoldForm.addEventListener("submit", submitTaskHold);
+  taskHoldForm.addEventListener("change", updateTaskHoldSelection);
   initializeCustomFilters();
   initializeProjectDialogs();
   initializeTimeTrackingActions();
@@ -1678,11 +1686,14 @@ function renderTaskTable() {
       ? `<button class="text-button" data-action="interrupt" data-task="${taskIdentifier}">中断</button>
          <button class="text-button" data-action="complete" data-task="${taskIdentifier}">完了</button>`
       : `<button class="text-button edit-task-button" data-task="${taskIdentifier}">編集</button>
-         <button class="text-button" data-action="start" data-task="${taskIdentifier}" ${task.status !== "実行可能" ? "disabled" : ""}>実行</button>`;
+         <button class="text-button" data-action="start" data-task="${taskIdentifier}" ${task.status !== "実行可能" || task.holdIdentifier ? "disabled" : ""}>実行</button>`;
+    const holdBadge = task.holdIdentifier
+      ? ` <button type="button" class="status-badge task-hold-badge" data-task-hold-release="${escapeAttribute(task.holdIdentifier)}" title="保留解除を確認する">保留中</button>`
+      : "";
     return `<tr style="--project-color:${projectColor}">
       <td class="task-project-column task-project-accent">${project ? escapeHtml(project.canonicalName) : "—"}</td>
       <td class="task-title-cell"><strong>${escapeHtml(task.title)}</strong><small>${escapeHtml(task.identifier)}${task.validationResult ? ` · ${escapeHtml(task.validationResult)}` : ""}</small></td>
-      <td><span class="status-badge ${escapeAttribute(task.status)}">${escapeHtml(task.status)}</span></td>
+      <td><span class="status-badge ${escapeAttribute(task.status)}">${escapeHtml(task.status)}</span>${holdBadge}</td>
       <td class="task-deadline-column">${deadline ? `<span class="task-deadline-date">${escapeHtml(deadline.date)}</span><span class="task-deadline-time">${escapeHtml(deadline.time)}</span>` : "—"}</td>
       <td class="task-remaining-column">${task.remainingMinutes}分</td>
       <td class="task-importance-column">${task.importance}</td>
@@ -1696,6 +1707,7 @@ function renderTaskTable() {
       openTaskDialog(editButton.dataset.task);
     });
   }
+  bindTaskHoldReleaseButtons(tableBody);
   bindTaskActionButtons(tableBody);
 }
 
@@ -1739,6 +1751,7 @@ function renderTaskDependencyGraph(filteredTasks) {
     if (previousScrollPosition !== undefined) container.dataset.previousScrollPosition = String(previousScrollPosition);
   }
   initializeTaskDependencyEditing(dependencyPanel);
+  initializeTaskDependencyControls(dependencyPanel);
   initializeDependencyGraphScrolling(dependencyPanel, applicationState.dependencyGraphScrollShouldReset);
   scheduleDependencyGraphDrawing();
 }
@@ -1751,6 +1764,140 @@ function initializeTaskDependencyEditing(dependencyPanel) {
       event.stopPropagation();
       openTaskDialog(editButton.dataset.dependencyTaskEdit);
     });
+  }
+}
+
+/** 系列見出しの保留操作と個別の開閉を接続する。 */
+function initializeTaskDependencyControls(dependencyPanel) {
+  // 確定前に系列内の対象候補を確認できるようにする。
+  for (const holdButton of dependencyPanel.querySelectorAll("[data-dependency-hold]")) {
+    holdButton.addEventListener("click", function confirmDependencyHold() {
+      openTaskHoldDialog(JSON.parse(holdButton.dataset.dependencyHold), false,
+        JSON.parse(holdButton.dataset.outsideIdentifiers));
+    });
+  }
+  bindTaskHoldReleaseButtons(dependencyPanel);
+  for (const toggleButton of dependencyPanel.querySelectorAll("[data-toggle-dependency-component]")) {
+    toggleButton.addEventListener("click", function toggleDependencyComponent() {
+      setDependencyComponentCollapsed(dependencyPanel, toggleButton, toggleButton.getAttribute("aria-expanded") === "true");
+    });
+  }
+}
+
+/** 系列の開閉状態と横位置を更新する。 */
+function setDependencyComponentCollapsed(dependencyPanel, toggleButton, collapsesComponent) {
+  // 非表示になる前の横位置を記録し、展開時に復元する。
+  const scroll = toggleButton.closest(".dependency-component").querySelector(".dependency-component-scroll");
+  const componentKey = scroll.dataset.componentIdentifiers;
+  if (collapsesComponent) {
+    applicationState.collapsedDependencyComponents.add(componentKey);
+    if (scroll.dataset.scrollPositionInitialized === "true") {
+      scroll.dataset.previousScrollPosition = String(scroll.scrollLeft);
+      delete scroll.dataset.scrollPositionInitialized;
+    }
+  } else {
+    applicationState.collapsedDependencyComponents.delete(componentKey);
+  }
+  scroll.hidden = collapsesComponent;
+  toggleButton.textContent = collapsesComponent ? "+" : "−";
+  const toggleLabel = collapsesComponent ? "系列を展開" : "系列を折りたたむ";
+  toggleButton.title = toggleLabel;
+  toggleButton.setAttribute("aria-label", toggleLabel);
+  toggleButton.setAttribute("aria-expanded", String(!collapsesComponent));
+  if (!collapsesComponent) {
+    initializeDependencyGraphScrolling(dependencyPanel, false);
+  }
+  scheduleDependencyGraphDrawing();
+}
+
+/** 系列見出しとタスク一覧の保留解除ボタンを接続する。 */
+function bindTaskHoldReleaseButtons(container) {
+  // 図の絞り込みや依存の編集後も、保存した保留グループを一覧から解除できるようにする。
+  for (const releaseButton of container.querySelectorAll("[data-task-hold-release]")) {
+    releaseButton.addEventListener("click", function confirmTaskHoldRelease() {
+      openTaskHoldDialog(releaseButton.dataset.taskHoldRelease.split(","), true);
+    });
+  }
+}
+
+/** 保留・解除前に実際に変更するタスクを表示する。 */
+function openTaskHoldDialog(identifiers, releasesHolds, outsideIdentifiers = []) {
+  // 解除は図の現在の表示に関わらず、選んだグループ全件を表示する。
+  if (applicationState.taskHoldPending) return;
+  const selectedIdentifiers = new Set(identifiers);
+  const outsideIdentifierSet = new Set(outsideIdentifiers);
+  const targets = applicationState.tasks.filter(function selectTaskHoldTarget(task) {
+    return releasesHolds ? selectedIdentifiers.has(task.holdIdentifier) : selectedIdentifiers.has(task.identifier);
+  });
+  if (targets.length === 0) return;
+  applicationState.taskHoldOperation = { identifiers, releasesHolds };
+  const actionLabel = releasesHolds ? "保留解除" : "まとめて保留";
+  document.getElementById("task-hold-title").textContent = actionLabel;
+  document.getElementById("task-hold-description").textContent = releasesHolds
+    ? "保留時に選んだタスクを解除します。"
+    : "保留するタスクを選択してください。実行中の対象は中断します。";
+  document.getElementById("task-hold-targets").innerHTML = targets.map(function renderTaskHoldTarget(task) {
+    // 絞り込み外や他の系列との共有前提は初期選択から外し、必要な場合に選択できるようにする。
+    const isOutside = outsideIdentifierSet.has(task.identifier);
+    const title = escapeHtml(task.title);
+    if (releasesHolds) return `<li>${title}</li>`;
+    return `<li><label class="checkbox-label"><input type="checkbox" name="taskIdentifier" value="${escapeAttribute(task.identifier)}" ${isOutside ? "" : "checked"}>
+      <span>${title}${isOutside ? ' <small>絞り込み外・共有の前提</small>' : ""}</span></label></li>`;
+  }).join("");
+  const submitButton = document.getElementById("apply-task-hold");
+  if (releasesHolds) {
+    submitButton.textContent = `${targets.length} 件の保留を解除`;
+    submitButton.disabled = false;
+  } else {
+    updateTaskHoldSelection();
+  }
+  document.getElementById("task-hold-dialog").showModal();
+}
+
+/** 保留対象の選択件数と確定ボタンを更新する。 */
+function updateTaskHoldSelection() {
+  // 対象が空になったときは確定できないようにする。
+  const taskCount = document.querySelectorAll("#task-hold-targets input:checked").length;
+  const submitButton = document.getElementById("apply-task-hold");
+  submitButton.textContent = `${taskCount} 件を保留`;
+  submitButton.disabled = taskCount === 0 || applicationState.taskHoldPending;
+}
+
+/** 確認した保留操作を保存し、一覧と推薦を更新する。 */
+async function submitTaskHold(event) {
+  // キャンセルはブラウザーで閉じ、保存中の追加操作は受け付けない。
+  if (event.submitter?.value === "cancel") return;
+  event.preventDefault();
+  const operation = applicationState.taskHoldOperation;
+  if (!operation || applicationState.taskHoldPending) return;
+  const identifiers = operation.releasesHolds
+    ? operation.identifiers
+    : new FormData(event.currentTarget).getAll("taskIdentifier");
+  if (identifiers.length === 0) {
+    showNotice("保留するタスクを選択してください。", true);
+    return;
+  }
+  applicationState.taskHoldPending = true;
+  const submitButton = document.getElementById("apply-task-hold");
+  submitButton.disabled = true;
+  try {
+    const operationName = operation.releasesHolds ? "release" : "hold";
+    const result = await apiRequest(`/api/v1/tasks/holds/${operationName}`, {
+      method: "POST",
+      body: JSON.stringify({ identifiers })
+    });
+    showNotice(`${result.taskCount} 件の${operation.releasesHolds ? "保留を解除しました" : "タスクを保留しました"}。`);
+  } catch (error) {
+    showNotice(error.message, true);
+  }
+  document.getElementById("task-hold-dialog").close();
+  try {
+    await Promise.all([loadTasks(), loadDashboard()]);
+  } catch (error) {
+    showNotice(error.message, true);
+  } finally {
+    submitButton.disabled = false;
+    applicationState.taskHoldPending = false;
   }
 }
 
@@ -1862,6 +2009,7 @@ function buildDependencyGraph(primaryTasks, availableTasks, excludedTaskIdentifi
       parentIdentifier: task.parentIdentifier || null,
       parentTitle: availableTaskMap.get(task.parentIdentifier)?.title || null,
       status: task.status,
+      holdIdentifier: task.holdIdentifier || null,
       remainingMinutes: task.remainingMinutes,
       deadlineAt: task.deadlineAt,
       projectIdentifier: task.projectIdentifier,
@@ -2183,6 +2331,18 @@ function createDependencyGraphPresentation(primaryTasks, availableTasks, exclude
   const graphIdentifier = `dependency-graph-${applicationState.dependencyGraphSequence}`;
   const nodeElementIdentifierMap = new Map();
   const graphNodeMap = new Map();
+  const successorsByTask = new Map();
+  if (allowsTaskEditing) {
+    // 絞り込みで見えない後続を含め、各前提の後続を一度だけ集計する。
+    for (const task of availableTasks) {
+      if (task.status === "完了" || task.status === "中止") continue;
+      for (const dependencyIdentifier of getDependencyIdentifiers(task)) {
+        const successors = successorsByTask.get(dependencyIdentifier) ?? [];
+        successors.push(task.identifier);
+        successorsByTask.set(dependencyIdentifier, successors);
+      }
+    }
+  }
   graph.nodes.forEach(function assignNodeElementIdentifier(node, nodeIndex) {
     // 生のタスクIDをDOM IDへ使わず安全な連番へ対応付ける。
     nodeElementIdentifierMap.set(node.identifier, `${graphIdentifier}-node-${nodeIndex}`);
@@ -2223,7 +2383,7 @@ function createDependencyGraphPresentation(primaryTasks, availableTasks, exclude
         nodeMarkup += `<article id="${escapeAttribute(nodeElementIdentifierMap.get(node.identifier))}" class="${nodeClasses.join(" ")}" style="--project-color:${getProjectColor(node.projectIdentifier)}">
           <strong>${escapeHtml(node.title)}</strong>
           ${identifierMarkup}
-          <div class="dependency-node-meta"><span>${escapeHtml(node.status)}</span>${durationText ? `<span>${escapeHtml(durationText)}</span>` : ""}${node.status !== "完了" && node.isOutsideScope && !node.isMissing ? "<span>絞り込み外の前提</span>" : ""}${editButtonMarkup}</div>
+          <div class="dependency-node-meta"><span>${escapeHtml(node.status)}</span>${node.holdIdentifier ? '<span class="task-hold-badge">保留中</span>' : ""}${durationText ? `<span>${escapeHtml(durationText)}</span>` : ""}${node.status !== "完了" && node.isOutsideScope && !node.isMissing ? "<span>絞り込み外の前提</span>" : ""}${editButtonMarkup}</div>
           ${warningText ? `<div class="dependency-node-warning">${escapeHtml(warningText)}</div>` : ""}
         </article>`;
       }
@@ -2245,12 +2405,18 @@ function createDependencyGraphPresentation(primaryTasks, availableTasks, exclude
     });
     if (initialLevelIndex < 0) initialLevelIndex = Math.max(0, component.levels.length - 1);
     const componentTitle = getDependencyComponentParentTitle(component);
-    const componentHeader = graph.components.length > 1
-      ? `<div class="dependency-component-header"><strong>${escapeHtml(componentTitle)}</strong><small>${component.nodes.length}件・${component.levels.length}段階</small></div>`
+    const componentKey = JSON.stringify(component.nodes.map(node => node.identifier).sort());
+    const collapsesComponent = allowsTaskEditing && applicationState.collapsedDependencyComponents.has(componentKey);
+    const scrollIdentifier = `${componentGraphIdentifier}-scroll`;
+    const componentControls = allowsTaskEditing
+      ? createDependencyComponentControls(component, successorsByTask, scrollIdentifier, collapsesComponent)
+      : "";
+    const componentHeader = allowsTaskEditing || graph.components.length > 1
+      ? `<div class="dependency-component-header"><strong title="${escapeAttribute(componentTitle)}">${escapeHtml(componentTitle)}</strong><small>${component.nodes.length}件・${component.levels.length}段階</small>${componentControls}</div>`
       : "";
     componentMarkup += `<section class="dependency-component${graph.components.length === 1 ? " single" : ""}">
       ${componentHeader}
-      <div class="dependency-component-scroll" data-component-identifiers="${escapeAttribute(JSON.stringify(component.nodes.map(node => node.identifier).sort()))}" data-initial-level-index="${initialLevelIndex}">
+      <div id="${scrollIdentifier}" class="dependency-component-scroll" data-component-identifiers="${escapeAttribute(componentKey)}" data-initial-level-index="${initialLevelIndex}" ${collapsesComponent ? "hidden" : ""}>
         <div class="dependency-graph-canvas" data-dependency-graph="${escapeAttribute(componentGraphIdentifier)}">
           <svg class="dependency-edges" aria-hidden="true">
             <defs>
@@ -2286,6 +2452,25 @@ function createDependencyGraphPresentation(primaryTasks, availableTasks, exclude
     edgeCount: graph.edges.length,
     componentCount: graph.components.length
   };
+}
+
+/** 系列見出しに保留・保留解除と折りたたみの操作を並べる。 */
+function createDependencyComponentControls(component, successorsByTask, scrollIdentifier, collapsesComponent) {
+  // 系列に表示された実タスクを候補とし、別の後続タスクも待つ共有前提を初期選択から外す。
+  const componentIdentifiers = new Set(component.nodes.map(node => node.identifier));
+  const holdableNodes = component.nodes.filter(node => !node.isMissing && !node.holdIdentifier && node.status !== "完了" && node.status !== "中止");
+  const holdIdentifiers = Array.from(new Set(component.nodes.map(node => node.holdIdentifier).filter(Boolean)));
+  const taskIdentifiers = holdableNodes.map(node => node.identifier);
+  const outsideIdentifiers = holdableNodes.filter(function selectOutsideNode(node) {
+    // 表示外の後続が使う前提は確認画面で明示的に選ぶ。
+    return node.isOutsideScope || successorsByTask.get(node.identifier)?.some(identifier => !componentIdentifiers.has(identifier));
+  }).map(node => node.identifier);
+  const toggleLabel = collapsesComponent ? "系列を展開" : "系列を折りたたむ";
+  return `<div class="dependency-component-actions">
+    <button type="button" class="secondary-button" data-dependency-hold="${escapeAttribute(JSON.stringify(taskIdentifiers))}" data-outside-identifiers="${escapeAttribute(JSON.stringify(outsideIdentifiers))}" ${taskIdentifiers.length === 0 ? "disabled" : ""}>まとめて保留</button>
+    <button type="button" class="secondary-button" data-task-hold-release="${escapeAttribute(holdIdentifiers.join(","))}" ${holdIdentifiers.length === 0 ? "disabled" : ""}>保留解除</button>
+    <button type="button" class="secondary-button dependency-component-toggle" data-toggle-dependency-component aria-controls="${scrollIdentifier}" aria-label="${toggleLabel}" title="${toggleLabel}" aria-expanded="${!collapsesComponent}">${collapsesComponent ? "+" : "−"}</button>
+  </div>`;
 }
 
 /** 依存関係パネルの共通見出しと説明を組み立てる。 */
@@ -2568,8 +2753,10 @@ function updateTaskDialogStartButton() {
   // 保存後に開始できる既存タスクだけで操作を有効にする。
   const form = document.getElementById("task-form");
   const startButton = document.getElementById("start-task-dialog");
-  startButton.hidden = !form.elements.namedItem("identifier").value;
-  startButton.disabled = form.elements.namedItem("status").value !== "実行可能";
+  const taskIdentifier = form.elements.namedItem("identifier").value;
+  const task = applicationState.tasks.find(item => item.identifier === taskIdentifier);
+  startButton.hidden = !taskIdentifier;
+  startButton.disabled = form.elements.namedItem("status").value !== "実行可能" || Boolean(task?.holdIdentifier);
 }
 
 /** タスク編集ダイアログを閉じる。 */

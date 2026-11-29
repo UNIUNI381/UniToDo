@@ -170,11 +170,9 @@ public sealed class AutomationWorker(
             && task.FollowUpAt <= currentTime))
         {
             string notificationKey = $"followup:{task.Identifier}:{task.FollowUpAt:O}";
-            if (await repository.TryRecordNotificationAsync(notificationKey, "完了確認", task.Identifier, cancellationToken))
+            if (await repository.TryRecordNotificationAsync(notificationKey, "完了確認", task.Identifier, cancellationToken)
+                && await repository.TryMarkFollowUpNotifiedAsync(task, currentTime, cancellationToken))
             {
-                task.FollowUpNotifiedAt = currentTime;
-                task.UpdatedAt = currentTime;
-                await repository.SaveTaskAsync(task, "完了確認通知", TaskConstants.SystemSource, cancellationToken);
                 taskChanged = true;
                 tray.Notify("完了しましたか？", task.Title);
             }

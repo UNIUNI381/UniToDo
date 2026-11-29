@@ -6,6 +6,7 @@ const virtualMachine = require("node:vm");
 // 本体の描画とスクロール初期化を読み込み、非同期の描画順序を検証する。
 const source = filesystem.readFileSync(require.resolve("../src/TaskManager.App/wwwroot/app.js"), "utf8");
 const rendering = source.slice(source.indexOf("function renderTaskDependencyGraph("), source.indexOf("/** タスクツリー内の編集ボタン"));
+const controls = source.slice(source.indexOf("function initializeTaskDependencyControls("), source.indexOf("/** 下書きタスクをバッチ単位で表示する。"));
 const scrolling = source.slice(source.indexOf("function initializeDependencyGraphScrolling("), source.indexOf("/** 横スクロール領域を背景ドラッグ"));
 
 function createScenario() {
@@ -16,7 +17,10 @@ function createScenario() {
   const panel = {
     id: "task-dependency-panel", open: true, dataset: {},
     classList: { add() { /* 表示属性の更新を代替する。 */ }, remove() { /* 表示属性の更新を代替する。 */ } },
-    querySelectorAll() { /* 現行の系列を返す。 */ return containers; },
+    querySelectorAll(selector = ".dependency-component-scroll") {
+      // 系列と、操作ボタンの接続対象を区別する。
+      return selector === ".dependency-component-scroll" ? containers : [];
+    },
     contains(container) { /* 置換済みの系列を判定する。 */ return containers.includes(container); },
     set innerHTML(components) {
       // 再描画で横位置が失われるブラウザーの動作を再現する。
@@ -25,14 +29,15 @@ function createScenario() {
         return {
           dataset: { componentIdentifiers: component.identifier, initialLevelIndex: "2" },
           scrollLeft: 0,
-          get offsetParent() { /* 非表示中の測定不能を再現する。 */ return visible && panel.open ? panel : null; },
+          hidden: context.applicationState.collapsedDependencyComponents.has(component.identifier),
+          get offsetParent() { /* 非表示中の測定不能を再現する。 */ return visible && panel.open && !this.hidden ? panel : null; },
           querySelector() { /* 未完了段の座標を返す。 */ return { offsetLeft: component.offset }; }
         };
       });
     }
   };
   const context = virtualMachine.createContext({
-    applicationState: { tasks: [], dependencyGraphScrollShouldReset: true },
+    applicationState: { tasks: [], collapsedDependencyComponents: new Set(), dependencyGraphScrollShouldReset: true },
     document: { getElementById() { /* 対象パネルを返す。 */ return panel; } },
     window: { requestAnimationFrame(callback) { /* 次フレームの処理を予約する。 */ frames.push(callback); } },
     createDependencyGraphPresentation(components) { /* 系列構成を描画へ渡す。 */ return components; },
@@ -41,7 +46,7 @@ function createScenario() {
     attachHorizontalDragScrolling(container) { /* ドラッグ初期化済みを記録する。 */ container.dataset.dragScrollingInitialized = "true"; },
     scheduleDependencyGraphDrawing() { /* 矢印描画の予約を代替する。 */ }
   });
-  virtualMachine.runInContext(rendering + scrolling, context);
+  virtualMachine.runInContext(rendering + controls + scrolling, context);
   return {
     context, panel,
     show() { /* タブ復元後の表示状態にする。 */ visible = true; },
@@ -54,7 +59,17 @@ function createScenario() {
       // 本体の描画を通して保持済みDOMを置き換える。
       context.renderTaskDependencyGraph(components);
     },
-    positions() { /* 系列ごとの横位置を返す。 */ return containers.map(container => container.scrollLeft); }
+    positions() { /* 系列ごとの横位置を返す。 */ return containers.map(container => container.scrollLeft); },
+    toggle(index, collapsed) {
+      // 操作された見出しの直下にある系列を本体の開閉処理へ渡す。
+      const attributes = new Map();
+      const button = {
+        closest() { /* 対象系列のスクロール領域を返す。 */ return { querySelector() { return containers[index]; } }; },
+        setAttribute(name, value) { /* アクセシビリティ状態を記録する。 */ attributes.set(name, value); }
+      };
+      context.setDependencyComponentCollapsed(panel, button, collapsed);
+      return attributes.get("aria-expanded");
+    }
   };
 }
 
@@ -119,4 +134,26 @@ test("閉じたツリーの更新を繰り返しても再展開時に保存位�
   scenario.context.initializeDependencyGraphScrolling(scenario.panel, false);
   scenario.flush();
   assert.deepEqual(scenario.positions(), [320]);
+});
+
+test("個別の折りたたみは次回描画と全体の開閉をまたいで維持される", () => {
+  // 一方の系列だけを閉じ、全体を開いた後に元の横位置へ個別に展開する。
+  const scenario = createScenario();
+  const components = [{ identifier: "first", offset: 512 }, { identifier: "second", offset: 252 }];
+  scenario.show();
+  scenario.render(components);
+  scenario.flush();
+  scenario.panel.querySelectorAll()[0].scrollLeft = 320;
+  assert.equal(scenario.toggle(0, true), "false");
+  scenario.panel.open = false;
+  scenario.render(components);
+  scenario.flush();
+  scenario.panel.open = true;
+  scenario.context.initializeDependencyGraphScrolling(scenario.panel, false);
+  scenario.flush();
+  assert.deepEqual(scenario.panel.querySelectorAll().map(container => container.hidden), [true, false]);
+  assert.deepEqual(scenario.positions(), [0, 240]);
+  assert.equal(scenario.toggle(0, false), "true");
+  scenario.flush();
+  assert.deepEqual(scenario.positions(), [320, 240]);
 });

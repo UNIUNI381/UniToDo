@@ -13,6 +13,9 @@ public sealed class ManagedTask
     public string Details { get; set; } = string.Empty;
     public string? ParentIdentifier { get; set; }
     public string Status { get; set; } = TaskConstants.ReadyStatus;
+    // 同じ操作で保留したタスクを一括解除するための識別子を保持する。
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? HoldIdentifier { get; internal set; }
     // 明示日時または日付入力へ20時を補った期限を保持する。
     [JsonConverter(typeof(DeadlineJsonConverter))]
     public DateTimeOffset? DeadlineAt { get; set; }

@@ -133,8 +133,9 @@ public static class Program
         await RunTestAsync("未解決プロジェクトへ低確信候補を返す", TestLowConfidenceProjectCandidatesAsync);
         await RunTestAsync("有効期間内の背景情報だけを統合する", TestProjectContextPreparationAsync);
         await RunTestAsync("毎週の既定期限を新規タスクだけへ適用する", TestProjectDeadlineDefaultAsync);
-        await RunTestAsync("プロジェクト色と作業ログを含むスキーマ版7を保持する", TestProjectSchemaVersionAsync);
+        await RunTestAsync("プロジェクト色と作業ログを含むスキーマ版8を保持する", TestProjectSchemaVersionAsync);
         await RunTestAsync("タスク操作から作業区間を自動記録する", TestTaskTimeEntryTransitionsAsync);
+        await RunTestAsync("一括保留で実行を止めて確定したグループだけを解除する", TestTaskHoldsAsync);
         await RunTestAsync("タスクと自由活動を単一タイマーで切り替える", TestFreeActivitySwitchAsync);
         await RunTestAsync("実行中ログの開始時刻を関連予定とともに修正する", TestActiveTimeEntryStartUpdateAsync);
         await RunTestAsync("長時間警告の延長と無応答停止を処理する", TestLongTimerAutomationAsync);
@@ -2699,25 +2700,25 @@ public static class Program
         Assert(noDeadlineTask.DeadlineAt is null, "明示的な期限なしが上書きされました。");
     }
 
-    /// <summary>スキーマ版4とプロジェクト・下書き・作業ログが再初期化後も維持されることを検証する。</summary>
+    /// <summary>現行スキーマと既存タスクが再初期化後も維持されることを検証する。</summary>
     private static async Task TestProjectSchemaVersionAsync()
     {
-        // v2初期化後に既存タスクを保存し、再初期化してもデータを失わないことを確認する。
+        // 再初期化しても既存タスクを失わず、保留されていないことを確認する。
         await using TestDatabase testDatabase = await TestDatabase.CreateAsync();
         ManagedTask existingTask = CreateTask("schema-preserve", "保持確認");
         await testDatabase.Repository.SaveTaskAsync(existingTask, "テスト", TaskConstants.SystemSource);
         await testDatabase.Initializer.InitializeAsync();
         ManagedTask? loadedTask = await testDatabase.Repository.GetTaskAsync(existingTask.Identifier);
-        Assert(loadedTask is not null, "スキーマ再初期化で既存タスクが失われました。");
+        Assert(loadedTask is { HoldIdentifier: null }, "再初期化後の既存タスクが消失または保留されました。");
         await using Microsoft.Data.Sqlite.SqliteConnection connection = testDatabase.Initializer.OpenConnection();
         await using Microsoft.Data.Sqlite.SqliteCommand versionCommand = connection.CreateCommand();
         versionCommand.CommandText = "SELECT MAX(version_number) FROM schema_versions;";
         long versionNumber = Convert.ToInt64(await versionCommand.ExecuteScalarAsync());
-        Assert(versionNumber == 7, "スキーマ版7が記録されていません。");
+        Assert(versionNumber == 8, "スキーマ版8が記録されていません。");
         await using Microsoft.Data.Sqlite.SqliteCommand columnCommand = connection.CreateCommand();
-        columnCommand.CommandText = "SELECT COUNT(*) FROM pragma_table_info('tasks') WHERE name IN ('project_identifier', 'deadline_origin');";
+        columnCommand.CommandText = "SELECT COUNT(*) FROM pragma_table_info('tasks') WHERE name IN ('project_identifier', 'deadline_origin', 'hold_identifier');";
         long columnCount = Convert.ToInt64(await columnCommand.ExecuteScalarAsync());
-        Assert(columnCount == 2, "タスクのプロジェクト列が不足しています。");
+        Assert(columnCount == 3, "タスクのプロジェクト・期限・保留列が不足しています。");
         await using Microsoft.Data.Sqlite.SqliteCommand timeEntryTableCommand = connection.CreateCommand();
         timeEntryTableCommand.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'time_entries';";
         long timeEntryTableCount = Convert.ToInt64(await timeEntryTableCommand.ExecuteScalarAsync());
@@ -2733,6 +2734,82 @@ public static class Program
             """;
         long draftColumnCount = Convert.ToInt64(await draftColumnCommand.ExecuteScalarAsync());
         Assert(draftColumnCount == 3, "下書きバッチの冪等性列が不足しています。");
+    }
+
+    /// <summary>一括保留中の実行制限と、選択時に記録したグループの解除を検証する。</summary>
+    private static async Task TestTaskHoldsAsync()
+    {
+        // 実行中、依存待ち、別グループと未保留のタスクを用意する。
+        await using TestDatabase testDatabase = await TestDatabase.CreateAsync();
+        AdjustableTimeProvider timeProvider = new(StandardTime());
+        TaskService taskService = CreateTaskServiceForTimeTest(testDatabase, timeProvider);
+        ManagedTask runningTask = CreateTask("HOLD-RUNNING", "実行中の作業");
+        ManagedTask prerequisite = CreateTask("HOLD-PREREQUISITE", "未保留の前提");
+        ManagedTask waitingTask = CreateTask("HOLD-WAITING", "前提を待つ作業");
+        waitingTask.Status = TaskConstants.WaitingStatus;
+        waitingTask.DependencyIdentifiers = [prerequisite.Identifier];
+        ManagedTask otherTask = CreateTask("HOLD-OTHER", "別のグループ");
+        foreach (ManagedTask task in new[] { runningTask, prerequisite, waitingTask, otherTask })
+        {
+            await taskService.AddTaskAsync(task, TaskConstants.SystemSource);
+        }
+        await taskService.ExecuteActionAsync("start", runningTask.Identifier, null, TaskConstants.SystemSource);
+        ManagedTask previousRunningTask = (await testDatabase.Repository.GetTaskAsync(runningTask.Identifier))!;
+        TimeEntryRecord activeEntry = (await testDatabase.TimeEntryRepository.GetActiveAsync())!;
+        DateTimeOffset heldAt = StandardTime().AddMinutes(20);
+        timeProvider.SetCurrentTime(heldAt);
+        int heldCount = await taskService.ChangeTaskHoldsAsync([runningTask.Identifier, waitingTask.Identifier], false, TaskConstants.SystemSource);
+        await taskService.ChangeTaskHoldsAsync([otherTask.Identifier], false, TaskConstants.SystemSource);
+
+        // 保留が状態を上書きするのは中断時だけで、古い完了確認に実行状態を戻されない。
+        ManagedTask heldRunningTask = (await testDatabase.Repository.GetTaskAsync(runningTask.Identifier))!;
+        ManagedTask heldWaitingTask = (await testDatabase.Repository.GetTaskAsync(waitingTask.Identifier))!;
+        TimeEntryRecord stoppedEntry = (await testDatabase.TimeEntryRepository.GetByIdentifierAsync(activeEntry.Identifier))!;
+        Assert(heldCount == 2 && heldRunningTask.HoldIdentifier is not null
+            && heldWaitingTask.HoldIdentifier == heldRunningTask.HoldIdentifier, "対象が同じ保留グループになりませんでした。");
+        Assert(heldRunningTask.Status == TaskConstants.ReadyStatus && heldRunningTask.StartedAt is null
+            && heldRunningTask.FollowUpAt is null && heldRunningTask.DeferralCount == previousRunningTask.DeferralCount
+            && heldWaitingTask.Status == TaskConstants.WaitingStatus, "実行中断と既存状態の保持が正しくありません。");
+        Assert(stoppedEntry.EndAt == heldAt && stoppedEntry.StopReason == TimeTrackingConstants.InterruptedStopReason,
+            "保留時に作業ログが中断されませんでした。");
+        Assert(!await testDatabase.Repository.TryMarkFollowUpNotifiedAsync(previousRunningTask, heldAt, CancellationToken.None),
+            "保留前の完了確認が記録されました。");
+        try
+        {
+            await taskService.ChangeTaskHoldsAsync([prerequisite.Identifier, otherTask.Identifier], false, TaskConstants.SystemSource);
+            throw new Exception("一部が保留済みの操作を受け付けました。");
+        }
+        catch (InvalidOperationException)
+        {
+            Assert((await testDatabase.Repository.GetTaskAsync(prerequisite.Identifier))!.HoldIdentifier is null,
+                "不正な一括保留が部分的に保存されました。");
+        }
+
+        // 依存待ちが通常どおり解放されても、保留中は推薦と開始を受け付けない。
+        RecommendationResult heldResult = await taskService.ExecuteActionAsync("complete", prerequisite.Identifier, null, TaskConstants.SystemSource);
+        Assert((await testDatabase.Repository.GetTaskAsync(waitingTask.Identifier))!.Status == TaskConstants.ReadyStatus
+            && heldResult.Evaluations.Count == 0, "保留中に依存を完了すると推薦へ混入しました。");
+        try
+        {
+            await taskService.ExecuteActionAsync("start", waitingTask.Identifier, null, TaskConstants.SystemSource);
+            throw new Exception("保留中のタスクが開始されました。");
+        }
+        catch (InvalidOperationException exception)
+        {
+            Assert(exception.Message.Contains("保留中"), "保留以外の理由で開始が拒否されました。");
+        }
+
+        // 元のグループを解除すると現在の依存条件で再評価し、他のグループやタイマーに触れない。
+        int resumedCount = await taskService.ChangeTaskHoldsAsync([heldRunningTask.HoldIdentifier!], true, TaskConstants.SystemSource);
+        Assert(resumedCount == 2 && await testDatabase.TimeEntryRepository.GetActiveAsync() is null,
+            "解除対象の件数またはタイマーの状態が正しくありません。");
+        List<ManagedTask> tasks = await testDatabase.Repository.GetTasksAsync();
+        Assert(tasks.Single(task => task.Identifier == otherTask.Identifier).HoldIdentifier is not null
+            && tasks.Single(task => task.Identifier == waitingTask.Identifier).HoldIdentifier is null,
+            "元のグループと別グループを区別できませんでした。");
+        RecommendationResult resumedResult = CreatePureRecommendationService(heldAt).SelectRecommendation(heldAt, new TaskManagerSettings(), tasks, []);
+        Assert(resumedResult.Evaluations.Any(evaluation => evaluation.Task.Identifier == waitingTask.Identifier),
+            "解除後に現在の依存条件で推薦されませんでした。");
     }
 
     /// <summary>開始・中断・再開・完了から作業区間が自動生成されることを検証する。</summary>

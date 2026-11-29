@@ -123,6 +123,16 @@ public sealed class DatabaseInitializer(TaskManagerPaths taskManagerPaths)
             await ApplyVersionSevenAsync(cancellationToken);
         }
 
+        if (currentVersion < 8)
+        {
+            // タスクの一括保留を永続化する列を追加する前に既存DBを退避する。
+            if (existingDatabase)
+            {
+                await CreateBackupAsync("schema-v8", cancellationToken);
+            }
+            await ApplyVersionEightAsync(cancellationToken);
+        }
+
         TaskManagerSettings defaultSettings = new();
         Dictionary<string, string> settingValues = TaskRepository.SerializeSettings(defaultSettings);
         await using SqliteConnection settingsConnection = OpenConnection();
@@ -261,6 +271,25 @@ public sealed class DatabaseInitializer(TaskManagerPaths taskManagerPaths)
                 ON projects(identifier COLLATE TASK_IDENTIFIER);
             INSERT INTO schema_versions(version_number, applied_at) VALUES (7, CURRENT_TIMESTAMP);
             """;
+        await command.ExecuteNonQueryAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+    }
+
+    /// <summary>同じ操作で保留したタスクを識別する列を追加する。</summary>
+    private async Task ApplyVersionEightAsync(CancellationToken cancellationToken)
+    {
+        // 既存タスクは保留なしで移行し、列追加と版の記録を同時に確定する。
+        await using SqliteConnection connection = OpenConnection();
+        await using SqliteTransaction transaction = connection.BeginTransaction();
+        await using SqliteCommand command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = "SELECT COUNT(*) FROM pragma_table_info('tasks') WHERE name = 'hold_identifier';";
+        if (Convert.ToInt64(await command.ExecuteScalarAsync(cancellationToken)) == 0)
+        {
+            command.CommandText = "ALTER TABLE tasks ADD COLUMN hold_identifier TEXT NULL;";
+            await command.ExecuteNonQueryAsync(cancellationToken);
+        }
+        command.CommandText = "INSERT INTO schema_versions(version_number, applied_at) VALUES (8, CURRENT_TIMESTAMP);";
         await command.ExecuteNonQueryAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
     }
