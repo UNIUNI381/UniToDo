@@ -306,11 +306,6 @@
         <label>期限の設定方法<select name="deadlineOrigin"><option value="auto">未指定時はプロジェクト既定</option><option value="project-default">プロジェクト既定で設定済み</option><option value="explicit">個別指定</option><option value="none">期限なし</option></select></label>
         <label>見積時間（分）<input name="estimatedMinutes" type="number" min="1" value="30" required></label>
         <label>残時間（分）<input name="remainingMinutes" type="number" min="0" value="30" required></label>
-        <div class="wide-field action-row">
-          <button type="button" id="estimate-task-work" class="secondary-button">実績から見積もる</button>
-          <span id="task-work-estimate-status" class="field-help" role="status"></span>
-          <button type="button" id="apply-task-work-estimate" class="secondary-button" hidden>見積時間に反映</button>
-        </div>
         <label>重要度<select name="importance"><option>1</option><option>2</option><option selected>3</option><option>4</option><option>5</option></select></label>
         <label>開始可能日時<input name="earliestStartAt" type="datetime-local"></label>
         <label>親タスクID<input name="parentIdentifier" type="text"></label>
@@ -459,6 +454,6 @@
   <link rel="stylesheet" href="assistant.css?v=20261105-01">
   <script src="assistant.js?v=20261105-01" defer></script>
   <script src="mobile-navigation.js?v=20260910-03" defer></script>
-  <script src="app.js?v=20261209-01" defer></script>
+  <script src="app.js?v=20261209-02" defer></script>
 </body>
 </html>

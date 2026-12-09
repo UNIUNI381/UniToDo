@@ -140,7 +140,7 @@ public static class Program
         await RunTestAsync("実行中ログの開始時刻を関連予定とともに修正する", TestActiveTimeEntryStartUpdateAsync);
         await RunTestAsync("長時間警告の延長と無応答停止を処理する", TestLongTimerAutomationAsync);
         await RunTestAsync("手入力ログの重複を明示確認まで拒否する", TestManualTimeEntryOverlapAsync);
-        await RunTestAsync("完了タスクの作業実績から根拠のある見積を提案する", TestWorkEstimateAsync);
+        await RunTestAsync("見積用に確認済みの作業実績と完了条件を取得する", TestWorkEstimateHistoryAsync);
         await RunTestAsync("異常終了を復旧通知から確認済みまで保持する", TestSystemIncidentLifecycleAsync);
         await RunTestAsync("異なるUTCオフセットの作業ログをローカル日付へ正しく振り分ける", TestTimeEntryTimeZoneBoundaryAsync);
         await RunTestAsync("日境界と10000件の作業時間を集計する", TestTimeReportPerformanceAsync);
@@ -3119,14 +3119,14 @@ public static class Program
         }
     }
 
-    /// <summary>実績の除外条件、集計、候補不足を検証する。</summary>
-    private static async Task TestWorkEstimateAsync()
+    /// <summary>見積用の実績集計、除外条件、絞込を検証する。</summary>
+    private static async Task TestWorkEstimateHistoryAsync()
     {
         // 分割と重複が混在する作業を、完了タスク1件の実績として集計する。
         await using TestDatabase database = await TestDatabase.CreateAsync();
         DateTimeOffset start = StandardTime().AddDays(-1);
         DateTimeOffset currentTime = StandardTime();
-        WorkEstimateService estimates = new(database.TimeEntryRepository, new FixedTimeProvider(currentTime));
+        WorkEstimateHistoryService history = new(database.TimeEntryRepository, new FixedTimeProvider(currentTime));
         const string pastTitle = "週次レビュー １回目";
         ManagedTask completed = await SaveSampleAsync("COMPLETED-SAMPLE", pastTitle, 30, 50);
         await SaveLogAsync(completed.Identifier, start.AddMinutes(20), start.AddMinutes(80));
@@ -3142,23 +3142,30 @@ public static class Program
             TimeTrackingConstants.AutomaticTimeoutStopReason, true, "長時間ログ", TaskConstants.SystemSource);
         await SaveSampleAsync("PRIVATE-SAMPLE", pastTitle, 40, 420, category: TaskConstants.PrivateCategory);
 
-        WorkEstimateResult match = await estimates.EstimateAsync("週次レビュー 2回目", TaskConstants.WorkCategory, null, 40);
-        Assert(match is { SuggestedMinutes: 55, MedianActualMinutes: 100, SampleCount: 1, Basis: "similarTitle" },
-            "重複・無効化・要確認や別区分のログが見積へ誤って反映されました。");
-        WorkEstimateResult self = await estimates.EstimateAsync(pastTitle, TaskConstants.WorkCategory, null, 40, "completed-sample");
-        Assert(self.SuggestedMinutes is null, "編集中タスク自身の実績が候補に含まれました。");
+        WorkEstimateExample[] usable = await history.GetExamplesAsync(TaskConstants.WorkCategory, null, null, 8);
+        Assert(usable is [{ TaskIdentifier: "COMPLETED-SAMPLE", ActualMinutes: 100 }],
+            "重複・無効化・要確認や別区分のログが見積用の実績へ誤って反映されました。");
 
-        // 名称の弱い一致は同程度の見積を3件必要とし、外れ値より中央値を採用する。
-        const string requestedTitle = "資料校正と注記";
-        await SaveSampleAsync("COMPARABLE-FIRST", "製品資料校正手配", 30, 50);
-        await SaveSampleAsync("COMPARABLE-SECOND", "申請資料校正提出", 40, 100);
-        await SaveSampleAsync("LARGE-SAMPLE", "長期資料校正監査", 180, 300);
-        WorkEstimateResult insufficient = await estimates.EstimateAsync(requestedTitle, TaskConstants.WorkCategory, null, 40);
-        Assert(insufficient is { SuggestedMinutes: null, SampleCount: 2 }, "作業規模が異なる実績が不足件数を補いました。");
-        await SaveSampleAsync("COMPARABLE-THIRD", "社外資料校正送付", 45, 500);
-        WorkEstimateResult comparable = await estimates.EstimateAsync(requestedTitle, TaskConstants.WorkCategory, null, 40);
-        Assert(comparable is { SuggestedMinutes: 70, MedianActualMinutes: 100, SampleCount: 3, Basis: "similarScope" },
-            "3件目の類似実績が中央値と補正結果へ正しく反映されませんでした。");
+        // Codex向けの実績は名称にない作業内容で検索でき、同じ区分・プロジェクトに絞れる。
+        ProjectRecord exampleProject = await CreateProjectService(database, currentTime).AddProjectAsync(
+            new ProjectRecord { Identifier = "ESTIMATE-PROJECT", CanonicalName = "見積の検証" }, TaskConstants.SystemSource);
+        completed.ProjectIdentifier = exampleProject.Identifier;
+        completed.Details = "実機の配線を確認する";
+        completed.CompletionCondition = "測定表を保存する";
+        await database.Repository.SaveTaskAsync(completed, "テスト更新", TaskConstants.SystemSource);
+        ManagedTask externalProjectSample = await SaveSampleAsync("OTHER-SAMPLE", "基板検査", 30, 180);
+        externalProjectSample.Details = "測定表を渡す";
+        await database.Repository.SaveTaskAsync(externalProjectSample, "テスト更新", TaskConstants.SystemSource);
+        WorkEstimateExample[] examples = await history.GetExamplesAsync(TaskConstants.WorkCategory,
+            "estimate-project", "測定表", 8);
+        Assert(examples is [{ TaskIdentifier: "COMPLETED-SAMPLE", ActualMinutes: 100, EstimatedMinutes: 30 }]
+            && examples[0].Details == completed.Details && examples[0].CompletionCondition == completed.CompletionCondition,
+            "完了条件の検索で関連する作業内容と実績が返りませんでした。");
+        WorkEstimateExample[] latest = await history.GetExamplesAsync(TaskConstants.WorkCategory, null, "測定表", 1);
+        Assert(latest is [{ TaskIdentifier: "OTHER-SAMPLE", ActualMinutes: 180 }], "詳細の検索または実績日時順の取得が不正です。");
+        WorkEstimateExample[] otherScope = await history.GetExamplesAsync(TaskConstants.PrivateCategory,
+            exampleProject.Identifier, "配線", 8);
+        Assert(otherScope.Length == 0, "区分が異なる作業実績を返しました。");
 
         async Task<ManagedTask> SaveSampleAsync(string identifier, string title, int estimate, int actual,
             string status = TaskConstants.CompletedStatus, string category = TaskConstants.WorkCategory)

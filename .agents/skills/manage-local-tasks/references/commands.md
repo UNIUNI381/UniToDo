@@ -15,10 +15,17 @@ draft list [--project PROJECT-ID] --json
 draft get BATCH-ID --json
 project list|resolve|prepare|create|update|archive|alias-add|context-add|context-update
 calendar-sync
+estimate-history [--project PROJECT-ID] [--category 仕事|私用] [--search 語句] [--limit 1～20] --json
 time active|list|start|stop|add|update|extend|confirm|void|report [--json]
 ```
 
 不明なオプションは`taskctl <コマンド> --help`で確認する。
+
+## 見積の比較に使う実績
+
+`taskctl estimate-history [--project IDまたは表記] [--category 仕事|私用] [--search 語句] [--limit 1～20] --json` で、実績がある完了タスクを最終作業日時の新しい順に取得する。既定は仕事の直近8件。プロジェクトを省略すると区分内の全プロジェクトが対象になる。検索語は名称・詳細・完了条件の部分一致。
+
+各件に `taskIdentifier`、`projectIdentifier`、`title`、`details`、`completionCondition`、`estimatedMinutes`、`actualMinutes`、`lastWorkedAt` が含まれる。該当なしは空配列。
 
 ## 短いJSON入出力
 
@@ -27,7 +34,7 @@ UniToDo専用会話では専用PATHの`taskctl`を直接実行する。通常の
 - すべての`--file`入力は`--file -`で標準入力のJSONオブジェクトを読める。既存ファイル入力も使用可能。
 - `--json`は字下げなし・日本語をUnicodeエスケープしないJSONを返す。
 - 読取では`--fields "identifier,title,projectIdentifier,status"`で必要項目だけを選ぶ。PowerShellでは値を必ず引用符で囲む。`--json`は省略できる。ネストは`recommendation.task.title`形式。配列の件数、null、空配列を保持する。存在しない項目はエラー。ただしnull・空配列の内部の項目名は検証できない。
-- 対応する読取は`now/list/get`、`project list`、`draft list/get`、`time active/list/report`。`project prepare/resolve`と更新応答は確認情報・警告を省略しない。
+- 対応する読取は`now/list/get`、`project list`、`draft list/get`、`time active/list/report`、`estimate-history`。`project prepare/resolve`と更新応答は確認情報・警告を省略しない。
 - 書込み前後の確認にはID、projectIdentifier、状態、変更対象を必ず含める。単一タスクは`get ID`を使う。
 - タスクの追加・更新・状態操作と下書き登録の`--verify`はCLI内で保存後に再取得する。JSONは`{saved,verified,identifier,writeResult,readback,warning}`で、`verified: true`なら別途`get`しない。確認失敗は保存済みの可能性を保持して終了コード3となるため、自動再送しない。
 

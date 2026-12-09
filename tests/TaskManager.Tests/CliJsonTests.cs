@@ -94,6 +94,17 @@ public static class CliJsonTests
             (exitCode, _) = await RunAsync(handler, ["get", "sample", "--fields", "unknown"], "");
             Assert(exitCode != 0, "存在しない項目が無視されました。");
         }
+        // 作業実績の検索語を安全に渡し、必要な項目だけを読み取る。
+        using (RecordingHandler handler = new() { Response = "[{\"title\":\"作業例\",\"actualMinutes\":45}]" })
+        {
+            (int exitCode, string output) = await RunAsync(handler,
+                ["estimate-history", "--search", "測定 & 検証", "--category", "私用", "--limit", "3", "--fields", "actualMinutes"], "");
+            Assert(exitCode == 0 && handler.LastPath == "/api/v1/work-estimate/examples" && handler.Mutations == 0
+                && handler.LastQuery == "?category=%E7%A7%81%E7%94%A8&search=%E6%B8%AC%E5%AE%9A%20%26%20%E6%A4%9C%E8%A8%BC&limit=3"
+                && output.Trim() == "[{\"actualMinutes\":45}]", "見積の履歴を指定条件で読み取れません。");
+            (exitCode, _) = await RunAsync(handler, ["estimate-history", "--project", "--json"], "");
+            Assert(exitCode != 0 && handler.LastPath == "/api/v1/health", "プロジェクトの指定漏れで全体を検索しました。");
+        }
     }
 
     private static async Task VerifyConnectionFailuresAsync()
@@ -170,6 +181,8 @@ public static class CliJsonTests
         public string Response { get; init; } = "{}";
         public string? Body { get; private set; }
         public string? LastPath { get; private set; }
+        // 最後の要求で送った絞り込み条件を保持する。
+        public string? LastQuery { get; private set; }
         public int Mutations { get; private set; }
         public int Requests { get; private set; }
         // ヘルスチェックに限って再現する接続例外とHTTP状態を保持する。
@@ -181,6 +194,7 @@ public static class CliJsonTests
             // 実サーバーに接続せず、送信JSONと取得先を観測する。
             Requests++;
             LastPath = request.RequestUri!.AbsolutePath;
+            LastQuery = request.RequestUri.Query;
             if (LastPath == "/api/v1/health")
             {
                 if (HealthFailure is not null) throw HealthFailure;

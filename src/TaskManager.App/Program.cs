@@ -314,7 +314,7 @@ public static class Program
         services.AddSingleton<IDraftPostProcessingService, DraftPostProcessingService>();
         services.AddSingleton<TaskService>();
         services.AddSingleton<TimeReportService>();
-        services.AddSingleton<WorkEstimateService>();
+        services.AddSingleton<WorkEstimateHistoryService>();
         services.AddSingleton<DpapiDataStore>();
         services.AddSingleton<GoogleCalendarService>();
         services.AddSingleton<CalendarSynchronizationQueue>();

@@ -89,6 +89,7 @@ public sealed class CliRunner
                 "draft" => await DraftAsync(arguments, cancellationToken),
                 "project" => await ProjectAsync(arguments, cancellationToken),
                 "time" => await TimeAsync(arguments, cancellationToken),
+                "estimate-history" => await EstimateHistoryAsync(arguments, cancellationToken),
                 "calendar-sync" => await PostAsync("/api/v1/calendar/synchronize", new { }, cancellationToken),
                 _ => throw new InvalidOperationException($"不明なコマンドです: {commandName}")
             };
@@ -728,6 +729,29 @@ public sealed class CliRunner
         throw new InvalidOperationException($"不明なtimeサブコマンドです: {subcommandName}");
     }
 
+    private async Task<object?> EstimateHistoryAsync(string[] arguments, CancellationToken cancellationToken)
+    {
+        // 作業内容の検索語、区分、取得件数、解決済みプロジェクトを見積用APIへ渡す。
+        List<string> queryParts = [];
+        foreach ((string option, string filter) in new[] { ("--category", "category"), ("--search", "search"),
+            ("--limit", "limit"), ("--project", "projectIdentifier") })
+        {
+            if (!HasOption(arguments, option)) continue;
+            string? value = GetOption(arguments, option);
+            if (string.IsNullOrWhiteSpace(value) || value.StartsWith("--", StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException($"{option}の値を指定してください。");
+            }
+            if (option == "--project")
+            {
+                value = await ResolveProjectIdentifierAsync(value, cancellationToken);
+            }
+            AddQueryOption(queryParts, filter, value);
+        }
+        string query = queryParts.Count == 0 ? string.Empty : $"?{string.Join('&', queryParts)}";
+        return await GetAsync($"/api/v1/work-estimate/examples{query}", cancellationToken);
+    }
+
     /// <summary>作業ログ追加・更新用JSONを読み込みCLIオプションを適用する。</summary>
     private async Task<TimeEntryMutationRequest> ReadTimeEntryMutationAsync(
         string[] arguments,
@@ -1191,7 +1215,7 @@ public sealed class CliRunner
         // 省略表示によって保存後警告やプロジェクト解決の確認情報を隠さない。
         string command = arguments[0].ToLowerInvariant();
         string subcommand = arguments.Count > 1 ? arguments[1].ToLowerInvariant() : "";
-        return command is "now" or "list" or "get"
+        return command is "now" or "list" or "get" or "estimate-history"
             || command == "project" && subcommand == "list"
             || command == "draft" && subcommand is "list" or "get"
             || command == "time" && subcommand is "active" or "list" or "report";
@@ -1420,6 +1444,7 @@ public sealed class CliRunner
             taskctl time add --file time-entry.json [--allow-overlap] [--json]
             taskctl time update TIME-ID --file time-entry.json [--allow-overlap] [--json]
             taskctl time report --period day|week|month [--anchor YYYY-MM-DD] [--json]
+            taskctl estimate-history [--project IDまたは表記] [--category 仕事|私用] [--search 語句] [--limit 1～20] [--json]
             taskctl calendar-sync
 
             JSON入力: --file - は標準入力のJSONを読む。--file パスも引き続き使用可能。
