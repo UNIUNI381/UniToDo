@@ -77,6 +77,37 @@ public sealed class TimeEntryRepository(DatabaseInitializer databaseInitializer)
         return await ReadEntriesAsync(command, cancellationToken);
     }
 
+    internal async Task<List<CompletedTaskWorkEntry>> GetCompletedTaskWorkAsync(
+        string category, string? excludedTaskIdentifier, CancellationToken cancellationToken)
+    {
+        // 完了タスクと無効化されていないログを同じ読取で取得し、要確認状態も判定用に残す。
+        await using SqliteConnection connection = initializer.OpenConnection();
+        await using SqliteCommand command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT task.identifier, task.title, task.project_identifier, task.estimated_minutes,
+                   entry.start_at, entry.end_at, entry.needs_review
+            FROM tasks AS task
+            JOIN time_entries AS entry ON entry.task_identifier = task.identifier
+            WHERE task.status = $completed AND task.category = $category AND entry.voided_at IS NULL
+              AND ($excluded IS NULL OR task.identifier COLLATE TASK_IDENTIFIER <> $excluded)
+            ORDER BY task.identifier;
+            """;
+        command.Parameters.AddWithValue("$completed", TaskConstants.CompletedStatus);
+        command.Parameters.AddWithValue("$category", category);
+        command.Parameters.AddWithValue("$excluded", (object?)excludedTaskIdentifier ?? DBNull.Value);
+
+        List<CompletedTaskWorkEntry> entries = [];
+        await using SqliteDataReader reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            entries.Add(new CompletedTaskWorkEntry(
+                reader.GetString(0), reader.GetString(1), ReadNullableString(reader, "project_identifier"),
+                reader.GetInt32(3), ParseDate(reader.GetString(4)), ReadNullableDate(reader, "end_at"),
+                reader.GetBoolean(6)));
+        }
+        return entries;
+    }
+
     /// <summary>現在実行中の作業ログを取得する。</summary>
     public async Task<TimeEntryRecord?> GetActiveAsync(CancellationToken cancellationToken = default)
     {
@@ -648,3 +679,8 @@ public sealed class TimeEntryRepository(DatabaseInitializer databaseInitializer)
         FROM time_entries
         """;
 }
+
+// 見積に用いるタスクの属性と1回分の作業区間を保持する。
+internal sealed record CompletedTaskWorkEntry(
+    string TaskIdentifier, string Title, string? ProjectIdentifier, int EstimatedMinutes,
+    DateTimeOffset StartAt, DateTimeOffset? EndAt, bool NeedsReview);

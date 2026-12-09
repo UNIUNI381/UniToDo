@@ -74,6 +74,9 @@ const reloadViewStorageKey = "task-manager-reload-view";
 // 横スクロールバーを非操作時に隠すタイマーを要素単位で保持する。
 const horizontalScrollbarHideTimers = new WeakMap();
 
+// 最新の作業時間推定リクエストを保持する。
+let taskWorkEstimateRequest = null;
+
 /** ローカル画面を初期化する。 */
 async function initializeApplication() {
   // ナビゲーションと主要操作を接続して初期データを取得する。
@@ -2696,6 +2699,18 @@ function initializeTaskDialog() {
   document.getElementById("close-task-dialog").addEventListener("click", closeTaskDialog);
   document.getElementById("cancel-task-dialog").addEventListener("click", closeTaskDialog);
   document.getElementById("task-form").addEventListener("submit", saveTaskFromDialog);
+  document.getElementById("estimate-task-work").addEventListener("click", requestTaskWorkEstimate);
+  document.getElementById("apply-task-work-estimate").addEventListener("click", applyTaskWorkEstimate);
+  document.getElementById("task-dialog").addEventListener("close", function handleTaskDialogClose(event) {
+    // Escapeや保存で閉じたダイアログへの応答を破棄する。
+    if (!event.currentTarget.open) resetTaskWorkEstimate();
+  });
+  document.getElementById("task-form").addEventListener("input", function handleEstimateInput(event) {
+    // 検索に使う入力が変わったら古い提案を取り消す。
+    if (["title", "projectIdentifier", "category", "estimatedMinutes"].includes(event.target.name)) {
+      resetTaskWorkEstimate();
+    }
+  });
   document.querySelector("#task-form [name='status']").addEventListener("change", updateTaskDialogStartButton);
   document.querySelector("#task-form [name='deadlineAt']").addEventListener("change", function handleDeadlineChange(event) {
     // 日時を入力した場合は個別指定へ明示的に切り替える。
@@ -2729,6 +2744,8 @@ function openTaskDialog(taskIdentifier = null) {
   const dialog = document.getElementById("task-dialog");
   const form = document.getElementById("task-form");
   form.reset();
+  resetTaskWorkEstimate();
+  document.getElementById("apply-task-work-estimate").textContent = taskIdentifier ? "見積時間に反映" : "見積・残時間に反映";
   document.getElementById("task-dialog-title").textContent = taskIdentifier ? "タスクを編集" : "タスクを追加";
   if (taskIdentifier) {
     const task = applicationState.tasks.find(function findTask(item) { return item.identifier === taskIdentifier; });
@@ -2766,6 +2783,83 @@ function updateTaskDialogStartButton() {
 function closeTaskDialog() {
   // 保存せず現在のモーダルだけを閉じる。
   document.getElementById("task-dialog").close();
+}
+
+/** 実績に基づく提案と処理中の取得を取り消す。 */
+function resetTaskWorkEstimate() {
+  // 次の操作へ前のダイアログや入力の結果を持ち越さない。
+  taskWorkEstimateRequest?.abort();
+  taskWorkEstimateRequest = null;
+  document.getElementById("estimate-task-work").disabled = false;
+  document.getElementById("task-work-estimate-status").textContent = "";
+  document.getElementById("apply-task-work-estimate").hidden = true;
+}
+
+/** タスクフォームの入力から実績を照会する。 */
+async function requestTaskWorkEstimate() {
+  // 名称と見積の入力を確認し、現在のフォームだけで照会する。
+  resetTaskWorkEstimate();
+  const form = document.getElementById("task-form");
+  const lookupButton = document.getElementById("estimate-task-work");
+  const estimateStatus = document.getElementById("task-work-estimate-status");
+  const titleField = form.elements.namedItem("title");
+  const minutesField = form.elements.namedItem("estimatedMinutes");
+  if (!titleField.value.trim()) {
+    estimateStatus.textContent = "タスク名を入力してください。";
+    titleField.focus();
+    return;
+  }
+  if (!minutesField.reportValidity()) return;
+
+  const query = new URLSearchParams({
+    title: titleField.value.trim(),
+    category: form.elements.namedItem("category").value,
+    projectIdentifier: form.elements.namedItem("projectIdentifier").value,
+    estimatedMinutes: minutesField.valueAsNumber,
+    taskIdentifier: form.elements.namedItem("identifier").value
+  });
+  const request = new AbortController();
+  taskWorkEstimateRequest = request;
+  lookupButton.disabled = true;
+  estimateStatus.textContent = "作業実績を確認中…";
+  try {
+    const result = await apiRequest(`/api/v1/work-estimate?${query}`, { signal: request.signal });
+    if (request.signal.aborted || !form.closest("dialog").open) return;
+    if (result.suggestedMinutes === null) {
+      estimateStatus.textContent = "見積もりに使える作業実績が不足しています。";
+      return;
+    }
+
+    // 提案値と根拠を表示し、採用するときだけ入力欄へ入れる。
+    const basis = result.basis === "similarScope" ? "名称と規模が近いタスク" : "名称が近いタスク";
+    estimateStatus.textContent = `${result.suggestedMinutes}分を提案（${basis}${result.sampleCount}件、実績中央値 ${result.medianActualMinutes}分）`;
+    const applyButton = document.getElementById("apply-task-work-estimate");
+    applyButton.value = result.suggestedMinutes;
+    applyButton.hidden = false;
+  } catch {
+    if (!request.signal.aborted) estimateStatus.textContent = "作業実績から見積もれませんでした。再試行してください。";
+  } finally {
+    if (taskWorkEstimateRequest === request) {
+      taskWorkEstimateRequest = null;
+      lookupButton.disabled = false;
+    }
+  }
+}
+
+/** 採用した提案をフォームの時間欄へ入れる。 */
+function applyTaskWorkEstimate(event) {
+  // 新規時は残時間も揃え、編集時は本人が管理している残時間を保つ。
+  const form = document.getElementById("task-form");
+  if (form.dataset.saving === "true") return;
+  const minutesField = form.elements.namedItem("estimatedMinutes");
+  minutesField.value = event.currentTarget.value;
+  if (!form.elements.namedItem("identifier").value) {
+    form.elements.namedItem("remainingMinutes").value = minutesField.value;
+  }
+  minutesField.focus();
+  event.currentTarget.hidden = true;
+  const estimateStatus = document.getElementById("task-work-estimate-status");
+  estimateStatus.textContent = `${minutesField.value}分を反映しました。`;
 }
 
 /** 編集フォームからタスクJSONを作成して保存する。 */

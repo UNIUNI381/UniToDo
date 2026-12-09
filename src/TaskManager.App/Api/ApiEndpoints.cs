@@ -47,6 +47,7 @@ public static class ApiEndpoints
         api.MapPost("/time-entries/{identifier}/confirm", ConfirmTimeEntryAsync);
         api.MapPost("/time-entries/{identifier}/void", VoidTimeEntryAsync);
         api.MapGet("/time-reports", GetTimeReportAsync);
+        api.MapGet("/work-estimate", GetWorkEstimateAsync);
         api.MapGet("/projects", GetProjectsAsync);
         api.MapGet("/projects/resolve", ResolveProjectAsync);
         api.MapGet("/projects/prepare", PrepareProjectAsync);
@@ -385,6 +386,23 @@ public static class ApiEndpoints
         {
             return Results.BadRequest(new { error = exception.Message });
         }
+    }
+
+    /// <summary>タスクフォームの入力と過去の実績から見積候補を返す。</summary>
+    private static async Task<IResult> GetWorkEstimateAsync(
+        [FromQuery] string title,
+        [FromQuery] string category,
+        [FromQuery] int estimatedMinutes,
+        [FromQuery] string? projectIdentifier,
+        [FromQuery] string? taskIdentifier,
+        WorkEstimateService workEstimates,
+        HttpResponse response,
+        CancellationToken cancellationToken)
+    {
+        // 作業ログを修正した直後も現在の記録で計算する。
+        response.Headers.CacheControl = "no-store";
+        return Results.Ok(await workEstimates.EstimateAsync(
+            title, category, projectIdentifier, estimatedMinutes, taskIdentifier, cancellationToken));
     }
 
     /// <summary>指定条件に一致する作業ログ一覧を返す。</summary>

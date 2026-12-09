@@ -140,6 +140,7 @@ public static class Program
         await RunTestAsync("実行中ログの開始時刻を関連予定とともに修正する", TestActiveTimeEntryStartUpdateAsync);
         await RunTestAsync("長時間警告の延長と無応答停止を処理する", TestLongTimerAutomationAsync);
         await RunTestAsync("手入力ログの重複を明示確認まで拒否する", TestManualTimeEntryOverlapAsync);
+        await RunTestAsync("完了タスクの作業実績から根拠のある見積を提案する", TestWorkEstimateAsync);
         await RunTestAsync("異常終了を復旧通知から確認済みまで保持する", TestSystemIncidentLifecycleAsync);
         await RunTestAsync("異なるUTCオフセットの作業ログをローカル日付へ正しく振り分ける", TestTimeEntryTimeZoneBoundaryAsync);
         await RunTestAsync("日境界と10000件の作業時間を集計する", TestTimeReportPerformanceAsync);
@@ -3115,6 +3116,73 @@ public static class Program
             {
                 Directory.Delete(temporaryDirectory, recursive: true);
             }
+        }
+    }
+
+    /// <summary>実績の除外条件、集計、候補不足を検証する。</summary>
+    private static async Task TestWorkEstimateAsync()
+    {
+        // 分割と重複が混在する作業を、完了タスク1件の実績として集計する。
+        await using TestDatabase database = await TestDatabase.CreateAsync();
+        DateTimeOffset start = StandardTime().AddDays(-1);
+        DateTimeOffset currentTime = StandardTime();
+        WorkEstimateService estimates = new(database.TimeEntryRepository, new FixedTimeProvider(currentTime));
+        const string pastTitle = "週次レビュー １回目";
+        ManagedTask completed = await SaveSampleAsync("COMPLETED-SAMPLE", pastTitle, 30, 50);
+        await SaveLogAsync(completed.Identifier, start.AddMinutes(20), start.AddMinutes(80));
+        await SaveLogAsync(completed.Identifier, start.AddMinutes(100), start.AddMinutes(120));
+        TimeEntryRecord voided = await SaveLogAsync(completed.Identifier, start, start.AddHours(8));
+        await database.TimeEntryRepository.VoidAsync(voided, TaskConstants.SystemSource, currentTime);
+        await SaveLogAsync(null, start, start.AddHours(6));
+        await SaveSampleAsync("READY-SAMPLE", pastTitle, 40, 390, TaskConstants.ReadyStatus);
+        ManagedTask reviewTask = await SaveSampleAsync("REVIEW-SAMPLE", pastTitle, 40, 450);
+        TimeEntryRecord unconfirmed = await database.TimeEntryRepository.StartAsync(reviewTask.Identifier, null,
+            pastTitle, start, currentTime, false, "", TaskConstants.SystemSource);
+        await database.TimeEntryRepository.StopAsync(unconfirmed, start.AddHours(2),
+            TimeTrackingConstants.AutomaticTimeoutStopReason, true, "長時間ログ", TaskConstants.SystemSource);
+        await SaveSampleAsync("PRIVATE-SAMPLE", pastTitle, 40, 420, category: TaskConstants.PrivateCategory);
+
+        WorkEstimateResult match = await estimates.EstimateAsync("週次レビュー 2回目", TaskConstants.WorkCategory, null, 40);
+        Assert(match is { SuggestedMinutes: 55, MedianActualMinutes: 100, SampleCount: 1, Basis: "similarTitle" },
+            "重複・無効化・要確認や別区分のログが見積へ誤って反映されました。");
+        WorkEstimateResult self = await estimates.EstimateAsync(pastTitle, TaskConstants.WorkCategory, null, 40, "completed-sample");
+        Assert(self.SuggestedMinutes is null, "編集中タスク自身の実績が候補に含まれました。");
+
+        // 名称の弱い一致は同程度の見積を3件必要とし、外れ値より中央値を採用する。
+        const string requestedTitle = "資料校正と注記";
+        await SaveSampleAsync("COMPARABLE-FIRST", "製品資料校正手配", 30, 50);
+        await SaveSampleAsync("COMPARABLE-SECOND", "申請資料校正提出", 40, 100);
+        await SaveSampleAsync("LARGE-SAMPLE", "長期資料校正監査", 180, 300);
+        WorkEstimateResult insufficient = await estimates.EstimateAsync(requestedTitle, TaskConstants.WorkCategory, null, 40);
+        Assert(insufficient is { SuggestedMinutes: null, SampleCount: 2 }, "作業規模が異なる実績が不足件数を補いました。");
+        await SaveSampleAsync("COMPARABLE-THIRD", "社外資料校正送付", 45, 500);
+        WorkEstimateResult comparable = await estimates.EstimateAsync(requestedTitle, TaskConstants.WorkCategory, null, 40);
+        Assert(comparable is { SuggestedMinutes: 70, MedianActualMinutes: 100, SampleCount: 3, Basis: "similarScope" },
+            "3件目の類似実績が中央値と補正結果へ正しく反映されませんでした。");
+
+        async Task<ManagedTask> SaveSampleAsync(string identifier, string title, int estimate, int actual,
+            string status = TaskConstants.CompletedStatus, string category = TaskConstants.WorkCategory)
+        {
+            // 模擬タスクと対応する終了済みログを一時DBへ保存する。
+            ManagedTask task = CreateTask(identifier, title);
+            task.Status = status;
+            task.Category = category;
+            task.EstimatedMinutes = estimate;
+            await database.Repository.SaveTaskAsync(task, "テスト登録", TaskConstants.SystemSource);
+            await SaveLogAsync(task.Identifier, start, start.AddMinutes(actual));
+            return task;
+        }
+
+        Task<TimeEntryRecord> SaveLogAsync(string? identifier, DateTimeOffset startedAt, DateTimeOffset endedAt)
+        {
+            // タスク付き実績と自由活動を同じ保存経路で作成する。
+            return database.TimeEntryRepository.AddManualAsync(new TimeEntryMutationRequest
+            {
+                TaskIdentifier = identifier,
+                Title = pastTitle,
+                StartAt = startedAt,
+                EndAt = endedAt
+            }, "", TaskConstants.SystemSource, currentTime);
         }
     }
 
