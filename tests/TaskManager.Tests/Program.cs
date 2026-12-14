@@ -119,6 +119,7 @@ public static class Program
         await RunTestAsync("校正本文はOllamaモデル準備後に送信する", TestOllamaScriptWaitsForModelAsync);
         await RunTestAsync("SQLiteへタスクと依存関係を保存する", TestRepositoryRoundTripAsync);
         await RunTestAsync("欠落依存と下書き操作を安全に拒否する", TestTaskServiceSafetyAsync);
+        await RunTestAsync("新規登録と下書きの残時間を見積から補う", TestRemainingMinutesDefaultAsync);
         await RunTestAsync("CLIの締切だけの更新で他の項目を保持し不正入力を拒否する", TestPartialTaskUpdateAsync);
         await RunTestAsync("空IDと仮参照キーで下書きを保存する", TestDraftReferenceMappingAsync);
         await RunTestAsync("不正な下書き参照をコミット前に拒否する", TestDraftPreCommitValidationAsync);
@@ -2273,6 +2274,40 @@ public static class Program
                 Content = new StringContent(JsonSerializer.Serialize(result, new JsonSerializerOptions(JsonSerializerDefaults.Web)))
             };
         }
+    }
+
+    private static async Task TestRemainingMinutesDefaultAsync()
+    {
+        // 残時間を含まない新規登録JSONで、見積が残時間として保存されることを確認する。
+        await using TestDatabase testDatabase = await TestDatabase.CreateAsync();
+        TaskService taskService = CreateTaskServiceForTest(testDatabase, StandardTime());
+        JsonSerializerOptions options = new(JsonSerializerDefaults.Web);
+        ManagedTask task = JsonSerializer.Deserialize<ManagedTask>(
+            """{"title":"残時間の初期値","estimatedMinutes":180}""", options)!;
+        ManagedTask savedTask = await taskService.AddTaskAsync(task, TaskConstants.CodexSource);
+        Assert(await testDatabase.Repository.GetTaskAsync(savedTask.Identifier) is { RemainingMinutes: 180 },
+            "省略した残時間に新規タスクの見積時間が保存されませんでした。");
+
+        // 見積だけを変更する部分更新では、保存済みの残時間を保持する。
+        using JsonDocument changes = JsonDocument.Parse("""{"estimatedMinutes":120}""");
+        await taskService.UpdateTaskAsync(savedTask.Identifier, changes.RootElement, TaskConstants.CodexSource);
+        Assert(await testDatabase.Repository.GetTaskAsync(savedTask.Identifier) is { EstimatedMinutes: 120, RemainingMinutes: 180 },
+            "見積だけの変更で残時間も上書きされました。");
+
+        // 下書きでも省略を補い、指定した残時間をそのまま保存する。
+        DraftBatchRequest draft = JsonSerializer.Deserialize<DraftBatchRequest>(
+            """
+            {"title":"下書きの残時間","tasks":[
+              {"title":"省略した残時間","aiReferenceKey":"default-remaining","estimatedMinutes":60},
+              {"title":"指定した残時間","aiReferenceKey":"explicit-remaining","estimatedMinutes":90,"remainingMinutes":20}
+            ]}
+            """, options)!;
+        DraftBatchCreationResult savedDraft = await taskService.CreateDraftBatchAsync(draft);
+        DraftBatchRecord storedDraft = await testDatabase.Repository.GetDraftBatchAsync(savedDraft.BatchIdentifier)
+            ?? throw new InvalidOperationException("保存済み下書きが見つかりません。");
+        Assert(storedDraft.Tasks.Single(draftTask => draftTask.EstimatedMinutes == 60).RemainingMinutes == 60
+            && storedDraft.Tasks.Single(draftTask => draftTask.EstimatedMinutes == 90).RemainingMinutes == 20,
+            "下書きの残時間の省略または明示指定が正しく保存されませんでした。");
     }
 
     /// <summary>空IDとaiReferenceKeyによる下書き依存関係の保存を検証する。</summary>

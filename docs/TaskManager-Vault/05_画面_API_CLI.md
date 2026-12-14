@@ -59,6 +59,8 @@ F13音声入力はWebタブではなく、トレイ常駐プロセスの状態�
 
 `GET /work-estimate/examples` は `category`、`projectIdentifier`、`search`、`limit` で絞り込めます。既定は仕事の直近8件です。見積用の実績の選定条件は[実績からの作業時間見積](04_推薦と自動処理.md#実績からの作業時間見積)を参照してください。
 
+新規タスク・下書きの登録で `remainingMinutes` を省略すると、`estimatedMinutes` が残時間の初期値になります。正の残時間を指定した場合はその値を使います。
+
 `PUT /tasks/{id}`と`taskctl update ID --file changes.json`は指定項目だけを更新します。CLIはJSONの省略を維持し、Serviceが操作ロック内で最新値へ合成します。省略は維持、nullable項目の`null`と配列の`[]`は明示的な解除です。空入力、未知・重複項目、不正な型、非nullable項目のnull、空白名称、ID変更を保存前に拒否します。全項目を送る既存画面とも互換です。期限日時だけの指定では期限由来を`explicit`（nullでは`none`）へ補完し、期限種別は既存の正規化規則に従います。履歴・更新日時・検証結果・推薦は通常どおり再計算します。
 
 一括保留APIは `POST /tasks/holds/hold` に対象タスクID、解除APIは `POST /tasks/holds/release` に保留識別子を `identifiers` 配列で渡し、変更件数を返します。保留中のタスク取得結果には読取専用の `holdIdentifier` が付きます。

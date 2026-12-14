@@ -22,7 +22,13 @@ public sealed class ManagedTask
     public string DeadlineType { get; set; } = TaskConstants.NoDeadlineType;
     public string DeadlineOrigin { get; set; } = ProjectConstants.AutomaticDeadlineOrigin;
     public int EstimatedMinutes { get; set; } = 30;
-    public int RemainingMinutes { get; set; } = 30;
+    // 設定済みの残時間を保持し、省略時は見積時間を使う。
+    private int? assignedRemainingMinutes;
+    public int RemainingMinutes
+    {
+        get => assignedRemainingMinutes ?? EstimatedMinutes;
+        set => assignedRemainingMinutes = value;
+    }
     public int Importance { get; set; } = 3;
     public DateTimeOffset? EarliestStartAt { get; set; }
     public List<string> DependencyIdentifiers { get; set; } = [];
