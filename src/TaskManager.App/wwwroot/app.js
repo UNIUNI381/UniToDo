@@ -776,9 +776,12 @@ function renderCalendarDayRow(dayStart, dayEnd, calendarEvents, taskDeadlines, t
     const deadlineGroupKey = `${deadlineAt.getTime()}:${deadlineType}`;
     let deadlineGroup = deadlineGroupsByKey.get(deadlineGroupKey);
     if (!deadlineGroup) {
+      // 1時間64pxの座標と日末側の表示方向を段の判定と描画で共有する。
+      const deadlineMinute = Math.max(0, Math.min(1440, (deadlineAt.getTime() - dayStart.getTime()) / 60000));
+      const markerPosition = deadlineMinute * 64 / 60;
       deadlineGroup = {
-        deadlineAt,
-        deadlineMinute: Math.max(0, Math.min(1440, (deadlineAt.getTime() - dayStart.getTime()) / 60000)),
+        markerPosition,
+        alignsLeft: markerPosition > 1320,
         deadlineType,
         deadlines: [],
         laneIndex: 0
@@ -790,33 +793,36 @@ function renderCalendarDayRow(dayStart, dayEnd, calendarEvents, taskDeadlines, t
   const matchingDeadlineGroups = Array.from(deadlineGroupsByKey.values())
     .sort(function compareDeadlineGroups(leftGroup, rightGroup) {
       // 同時刻では厳守を目安より先に配置し、必ず上段へ表示する。
-      const timeDifference = leftGroup.deadlineMinute - rightGroup.deadlineMinute;
+      const timeDifference = leftGroup.markerPosition - rightGroup.markerPosition;
       if (timeDifference !== 0) return timeDifference;
       if (leftGroup.deadlineType === rightGroup.deadlineType) return 0;
       return leftGroup.deadlineType === "厳守" ? -1 : 1;
     });
 
-  // 約180px幅のラベル群が重ならない連続した段へグループ単位で割り当てる。
-  const deadlineLaneEndMinutes = [];
-  const deadlineLabelDurationMinutes = 170;
+  // マーカーの左右に丸と余白を確保し、カードを表示する側だけ最大幅を加える。
+  const deadlineLaneRightEdges = [];
+  const deadlineLabelMaxWidth = 190;
+  const markerPadding = 8;
   for (const deadlineGroup of matchingDeadlineGroups) {
+    const leftEdge = deadlineGroup.markerPosition - markerPadding - (deadlineGroup.alignsLeft ? deadlineLabelMaxWidth : 0);
+    const rightEdge = deadlineGroup.markerPosition + markerPadding + (deadlineGroup.alignsLeft ? 0 : deadlineLabelMaxWidth);
     let laneIndex = 0;
     while (true) {
       const hasCollision = deadlineGroup.deadlines.some(function checkDeadlineLaneCollision(unusedDeadline, offset) {
-        // グループが使用する各段について、先に配置したラベルとの横方向の重なりを調べる。
-        const laneEndMinute = deadlineLaneEndMinutes[laneIndex + offset] ?? Number.NEGATIVE_INFINITY;
-        return laneEndMinute > deadlineGroup.deadlineMinute;
+        // 時刻順に配置し、グループ全段で直前の右端と今回の左端を比較する。
+        const previousRightEdge = deadlineLaneRightEdges[laneIndex + offset] ?? Number.NEGATIVE_INFINITY;
+        return previousRightEdge > leftEdge;
       });
       if (!hasCollision) break;
       laneIndex += 1;
     }
     for (let offset = 0; offset < deadlineGroup.deadlines.length; offset += 1) {
-      deadlineLaneEndMinutes[laneIndex + offset] = deadlineGroup.deadlineMinute + deadlineLabelDurationMinutes;
+      deadlineLaneRightEdges[laneIndex + offset] = rightEdge;
     }
     deadlineGroup.laneIndex = laneIndex;
   }
   const deadlineBandHeight = matchingDeadlineGroups.length > 0
-    ? Math.max(1, deadlineLaneEndMinutes.length) * 30 + 5
+    ? deadlineLaneRightEdges.length * 30 + 5
     : 0;
   const allDayEvents = matchingEvents.filter(calendarEvent => calendarEvent.isAllDay);
   const timedSegments = matchingEvents
@@ -843,19 +849,17 @@ function renderCalendarDayRow(dayStart, dayEnd, calendarEvents, taskDeadlines, t
   const canvasHeight = Math.max(54, scheduleBandHeight + deadlineBandHeight);
   const deadlineMarkup = matchingDeadlineGroups.map(function renderTaskDeadlineGroup(deadlineGroup) {
     // 予定帯の下でグループごとに1つの丸と線を描き、各タスク名を縦に並べる。
-    const markerPosition = deadlineGroup.deadlineMinute * 64 / 60;
     const markerTop = scheduleBandHeight + deadlineGroup.laneIndex * 30 + 4;
     const markerHeight = (deadlineGroup.deadlines.length - 1) * 30 + 24;
-    const alignsLeft = markerPosition > 1320;
     const deadlineClass = deadlineGroup.deadlineType === "厳守" ? " strict" : " target";
-    const alignmentClass = alignsLeft ? " align-left" : "";
+    const alignmentClass = deadlineGroup.alignsLeft ? " align-left" : "";
     const deadlineLabelsMarkup = deadlineGroup.deadlines.map(function renderTaskDeadlineLabel(taskDeadline) {
       // ラベル本文は名称だけとし、詳細はタスクごとのツールチップへ保持する。
       const projectColor = getProjectColor(taskDeadline.projectIdentifier);
       const tooltipText = buildTaskDeadlineTooltip(taskDeadline);
       return `<button type="button" class="calendar-deadline-label" data-deadline-task="${escapeAttribute(taskDeadline.taskIdentifier)}" style="--project-color:${projectColor}" title="${escapeAttribute(tooltipText)}" aria-label="${escapeAttribute(`${taskDeadline.title}を編集`)}"><span>${escapeHtml(taskDeadline.title)}</span></button>`;
     }).join("");
-    return `<div class="calendar-deadline-marker${deadlineClass}${alignmentClass}" style="left:${markerPosition}px;top:${markerTop}px;height:${markerHeight}px">
+    return `<div class="calendar-deadline-marker${deadlineClass}${alignmentClass}" style="left:${deadlineGroup.markerPosition}px;top:${markerTop}px;height:${markerHeight}px;--deadline-label-max-width:${deadlineLabelMaxWidth}px">
       <span class="calendar-deadline-labels">${deadlineLabelsMarkup}</span>
     </div>`;
   }).join("");
